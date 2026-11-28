@@ -157,31 +157,65 @@ public final class BootstrapProvider extends ContentProvider {
             }
             if (isPkgInfo && res instanceof PackageInfo) {
                 PackageInfo pi = (PackageInfo) res;
-                if (clonedPkg.equals(pi.packageName) || (origPkg != null && origPkg.equals(pi.packageName))) {
+                if (matchesTarget(pi.packageName, clonedPkg, origPkg)) {
                     patchSignatures(pi, fakeSigs);
                 }
+            } else if ("getInstallerPackageName".equals(name) && args != null && args.length > 0
+                    && args[0] instanceof String && matchesTarget((String) args[0], clonedPkg, origPkg)) {
+                return "com.android.vending";
+            } else if ("getInstallSourceInfo".equals(name) && res != null && args != null && args.length > 0
+                    && args[0] instanceof String && matchesTarget((String) args[0], clonedPkg, origPkg)) {
+                patchInstallSourceInfo(res, "com.android.vending");
             } else if ("checkSignatures".equals(name) && args != null && args.length >= 2) {
                 Object a0 = args[0], a1 = args[1];
-                if (clonedPkg.equals(a0) || clonedPkg.equals(a1)
-                        || (origPkg != null && (origPkg.equals(a0) || origPkg.equals(a1)))) {
+                if (matchesTarget(a0, clonedPkg, origPkg) || matchesTarget(a1, clonedPkg, origPkg)) {
                     return PackageManager.SIGNATURE_MATCH;
                 }
             } else if ("hasSigningCertificate".equals(name) && args != null && args.length >= 2
-                    && args[0] instanceof String && args[1] instanceof byte[]) {
-                String p0 = (String) args[0];
-                if (clonedPkg.equals(p0) || (origPkg != null && origPkg.equals(p0))) {
-                    byte[] target = (byte[]) args[1];
-                    for (Signature s : fakeSigs) {
-                        if (java.util.Arrays.equals(s.toByteArray(), target)) return true;
-                        try {
-                            byte[] sha = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray());
-                            if (java.util.Arrays.equals(sha, target)) return true;
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
+                    && args[0] instanceof String && args[1] instanceof byte[]
+                    && matchesTarget(args[0], clonedPkg, origPkg)
+                    && matchesFakeCert(fakeSigs, (byte[]) args[1])) {
+                return true;
+            } else if ("hasUidSigningCertificate".equals(name) && args != null && args.length >= 2
+                    && args[0] instanceof Integer && ((Integer) args[0]) == android.os.Process.myUid()
+                    && args[1] instanceof byte[]
+                    && matchesFakeCert(fakeSigs, (byte[]) args[1])) {
+                return true;
             }
             return res;
+        }
+    }
+
+    private static boolean matchesTarget(Object pkg, String clonedPkg, String origPkg) {
+        return clonedPkg.equals(pkg) || (origPkg != null && origPkg.equals(pkg));
+    }
+
+    private static boolean matchesFakeCert(Signature[] fakeSigs, byte[] target) {
+        for (Signature s : fakeSigs) {
+            if (java.util.Arrays.equals(s.toByteArray(), target)) return true;
+            try {
+                byte[] sha = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray());
+                if (java.util.Arrays.equals(sha, target)) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static void patchInstallSourceInfo(Object info, String storePkg) {
+        Class<?> cls = info.getClass();
+        for (String fn : new String[]{
+                "mInitiatingPackageName",
+                "mOriginatingPackageName",
+                "mInstallingPackageName",
+                "mUpdateOwnerPackageName"
+        }) {
+            try {
+                Field f = cls.getDeclaredField(fn);
+                f.setAccessible(true);
+                f.set(info, storePkg);
+            } catch (Throwable ignored) {
+            }
         }
     }
 

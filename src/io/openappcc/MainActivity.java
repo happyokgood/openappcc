@@ -278,6 +278,8 @@ public class MainActivity extends Activity {
     }
 
     private Cloner.Options buildSuggestedOptions(String pkg) {
+        String preset = suggestedPresetLabel(pkg);
+        boolean isWhatsApp = "WhatsApp".equals(preset);
         Cloner.Options o = new Cloner.Options();
         o.sameLength = true;
         o.tintIcon = true;
@@ -286,9 +288,12 @@ public class MainActivity extends Activity {
         o.patchDex = true;
         o.renameClasses = false;
         o.spoofSignature = true;
+        o.spoofAndroidId = isWhatsApp;
+        o.noWearable = isWhatsApp;
+        o.noCrashReporters = isWhatsApp;
         o.standalone = false;
         o.compressNativeLibs = false;
-        o.keepDeviceAbiOnly = !"Recommended".equals(suggestedPresetLabel(pkg));
+        o.keepDeviceAbiOnly = !"Recommended".equals(preset);
         return o;
     }
 
