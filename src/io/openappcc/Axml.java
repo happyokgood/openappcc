@@ -25,6 +25,7 @@ public final class Axml {
         ATTR_ID.put("enabled", 0x0101000EL);
         ATTR_ID.put("debuggable", 0x0101000FL);
         ATTR_ID.put("exported", 0x01010010L);
+        ATTR_ID.put("multiprocess", 0x01010013L);
         ATTR_ID.put("excludeFromRecents", 0x01010017L);
         ATTR_ID.put("authorities", 0x01010018L);
         ATTR_ID.put("initOrder", 0x0101001AL);
