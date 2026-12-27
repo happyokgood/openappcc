@@ -90,14 +90,14 @@ public final class Icon {
 
         if (badge) {
             float min = Math.min(w, h);
-            float radius = safe ? min * 0.10f : min * 0.30f;
-            float cx = safe ? w / 2f + min * 0.1556f : w - radius * 0.92f;
-            float cy = safe ? h / 2f + min * 0.1556f : h - radius * 0.92f;
+            float radius = safe ? min * 0.16f : min * 0.36f;
+            float cx = safe ? w / 2f + min * 0.14f : w - radius * 0.96f;
+            float cy = safe ? h / 2f + min * 0.14f : h - radius * 0.96f;
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(color);
             canvas.drawCircle(cx, cy, radius, paint);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(Math.max(2f, radius * 0.12f));
+            paint.setStrokeWidth(Math.max(2f, radius * 0.10f));
             paint.setColor(Color.WHITE);
             canvas.drawCircle(cx, cy, radius, paint);
             paint.setStyle(Paint.Style.FILL);
@@ -108,7 +108,7 @@ public final class Icon {
             paint.setColor(Color.WHITE);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-            float scale = text.length() <= 1 ? 1.30f : (text.length() == 2 ? 1.02f : (text.length() == 3 ? 0.78f : 0.62f));
+            float scale = text.length() <= 1 ? 1.55f : (text.length() == 2 ? 1.20f : (text.length() == 3 ? 0.88f : 0.68f));
             paint.setTextSize(radius * scale);
             Paint.FontMetrics fm = paint.getFontMetrics();
             canvas.drawText(text, cx, cy - (fm.ascent + fm.descent) / 2f, paint);

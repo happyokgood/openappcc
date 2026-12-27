@@ -397,7 +397,7 @@ public class MainActivity extends Activity {
     }
 
     private void setupSettings() {
-        String ver = "1.4.8";
+        String ver = "1.4.9";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) ver = pi.versionName;
