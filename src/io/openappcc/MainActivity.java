@@ -397,7 +397,7 @@ public class MainActivity extends Activity {
     }
 
     private void setupSettings() {
-        String ver = "1.4.9";
+        String ver = "1.5.0";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) ver = pi.versionName;
@@ -434,6 +434,30 @@ public class MainActivity extends Activity {
         bindPrefSwitch(R.id.defSameLength, "sameLength", true);
         bindPrefSwitch(R.id.defTintIcon, "tintIcon", true);
         bindPrefSwitch(R.id.defBadgeIcon, "badgeIcon", true);
+        Spinner defBadgeSize = findViewById(R.id.defBadgeSize);
+        int[] badgeScaleVals = {70, 85, 100, 115};
+        ArrayAdapter<String> badgeSizeAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"Small (70%)", "Normal (85%)", "Large (100%)", "XL (115%)"});
+        badgeSizeAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        defBadgeSize.setOnItemSelectedListener(null);
+        defBadgeSize.setAdapter(badgeSizeAdp);
+        int curScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
+        int selIdx = 1;
+        for (int i = 0; i < badgeScaleVals.length; i++) {
+            if (badgeScaleVals[i] == curScale) {
+                selIdx = i;
+                break;
+            }
+        }
+        defBadgeSize.setSelection(selIdx);
+        defBadgeSize.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                prefs.edit().putInt("badgeScale", badgeScaleVals[position]).apply();
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
         bindPrefSwitch(R.id.defMultiColor, "multiColor", true);
         bindPrefSwitch(R.id.defPatchDex, "patchDex", true);
         bindPrefSwitch(R.id.defRenameClasses, "renameClasses", false);
@@ -472,6 +496,7 @@ public class MainActivity extends Activity {
         o.sameLength = true;
         o.tintIcon = true;
         o.badgeIcon = true;
+        o.badgeScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
         o.multiColor = true;
         o.patchDex = true;
         o.renameClasses = false;
@@ -490,6 +515,7 @@ public class MainActivity extends Activity {
         o.sameLength = prefs.getBoolean("sameLength", true);
         o.tintIcon = prefs.getBoolean("tintIcon", true);
         o.badgeIcon = prefs.getBoolean("badgeIcon", true);
+        o.badgeScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
         o.multiColor = prefs.getBoolean("multiColor", true);
         o.patchDex = prefs.getBoolean("patchDex", true);
         o.renameClasses = prefs.getBoolean("renameClasses", false);
@@ -969,7 +995,8 @@ public class MainActivity extends Activity {
             String bText = badgeTextEt.getText().toString().trim();
             boolean drawBadge = badge || !bText.isEmpty();
             if ((tint || drawBadge || flip || rotDeg != 0) && app.icon != null) {
-                Bitmap bmp = Icon.paintBitmap(app.icon, previewNum, Cloner.ICON_STRENGTH, drawBadge, tint, flip, rotDeg, bText, multi);
+                int badgeScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
+                Bitmap bmp = Icon.paintBitmap(app.icon, previewNum, Cloner.ICON_STRENGTH, drawBadge, tint, flip, rotDeg, bText, multi, badgeScale);
                 if (bmp != null) previewIcon.setImageBitmap(bmp);
                 else previewIcon.setImageDrawable(app.icon);
             } else {
@@ -1074,6 +1101,7 @@ public class MainActivity extends Activity {
                 opts.sameLength = swSameLength.isChecked();
                 opts.tintIcon = swTintIcon.isChecked();
                 opts.badgeIcon = swBadgeIcon.isChecked();
+                opts.badgeScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
                 opts.multiColor = swMultiColor.isChecked();
                 opts.flipIcon = swFlipIcon.isChecked();
                 opts.rotateIcon = spRotateIcon.getSelectedItemPosition() * 90;
@@ -1335,6 +1363,7 @@ public class MainActivity extends Activity {
         o.sameLength = src.sameLength;
         o.tintIcon = src.tintIcon;
         o.badgeIcon = src.badgeIcon;
+        o.badgeScale = src.badgeScale;
         o.multiColor = src.multiColor;
         o.flipIcon = src.flipIcon;
         o.rotateIcon = src.rotateIcon;

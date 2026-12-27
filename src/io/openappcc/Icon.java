@@ -19,6 +19,8 @@ import java.util.Locale;
  * Per-clone icon palette tinting, circular index badge, and live preview helper.
  */
 public final class Icon {
+    public static final int DEFAULT_BADGE_SCALE = 85;
+
     public static final int[] PALETTE = {
             0xFF2E7D32, // 1 green
             0xFFC62828, // 2 red
@@ -65,6 +67,12 @@ public final class Icon {
 
     public static Bitmap render(Bitmap src, int number, int strength, boolean badge, boolean safe,
                                 boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor) {
+        return render(src, number, strength, badge, safe, tint, flipX, rotateDeg, badgeText, multiColor, DEFAULT_BADGE_SCALE);
+    }
+
+    public static Bitmap render(Bitmap src, int number, int strength, boolean badge, boolean safe,
+                                boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
+                                int badgeScale) {
         if (src == null) return null;
         int w = Math.max(1, src.getWidth());
         int h = Math.max(1, src.getHeight());
@@ -90,9 +98,12 @@ public final class Icon {
 
         if (badge) {
             float min = Math.min(w, h);
-            float radius = safe ? min * 0.16f : min * 0.36f;
-            float cx = safe ? w / 2f + min * 0.14f : w - radius * 0.96f;
-            float cy = safe ? h / 2f + min * 0.14f : h - radius * 0.96f;
+            int scalePct = Math.max(50, Math.min(130, badgeScale));
+            float k = scalePct / 100f;
+            float radius = (safe ? min * 0.16f : min * 0.36f) * k;
+            float safeOff = Math.max(0.08f, 0.30f - (radius / min));
+            float cx = safe ? w / 2f + min * safeOff : w - radius * 0.96f;
+            float cy = safe ? h / 2f + min * safeOff : h - radius * 0.96f;
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(color);
             canvas.drawCircle(cx, cy, radius, paint);
@@ -127,6 +138,12 @@ public final class Icon {
 
     public static Bitmap paintBitmap(Drawable drawable, int number, int strength, boolean badge,
                                      boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor) {
+        return paintBitmap(drawable, number, strength, badge, tint, flipX, rotateDeg, badgeText, multiColor, DEFAULT_BADGE_SCALE);
+    }
+
+    public static Bitmap paintBitmap(Drawable drawable, int number, int strength, boolean badge,
+                                     boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
+                                     int badgeScale) {
         if (drawable == null) return null;
         Bitmap src;
         if (drawable instanceof BitmapDrawable && ((BitmapDrawable) drawable).getBitmap() != null) {
@@ -139,7 +156,7 @@ public final class Icon {
             drawable.setBounds(0, 0, w, h);
             drawable.draw(c);
         }
-        return render(src, number, strength, badge, false, tint, flipX, rotateDeg, badgeText, multiColor);
+        return render(src, number, strength, badge, false, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale);
     }
 
     public static byte[] paint(byte[] image, int number, int strength, boolean badge, boolean safe) {
@@ -153,6 +170,12 @@ public final class Icon {
 
     public static byte[] paint(byte[] image, int number, int strength, boolean badge, boolean safe,
                                boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor) {
+        return paint(image, number, strength, badge, safe, tint, flipX, rotateDeg, badgeText, multiColor, DEFAULT_BADGE_SCALE);
+    }
+
+    public static byte[] paint(byte[] image, int number, int strength, boolean badge, boolean safe,
+                               boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
+                               int badgeScale) {
         Bitmap src;
         try {
             src = BitmapFactory.decodeByteArray(image, 0, image.length);
@@ -162,7 +185,7 @@ public final class Icon {
         if (src == null) return image;
         Bitmap out;
         try {
-            out = render(src, number, strength, badge, safe, tint, flipX, rotateDeg, badgeText, multiColor);
+            out = render(src, number, strength, badge, safe, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale);
         } catch (Throwable t) {
             return image;
         }

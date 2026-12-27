@@ -50,6 +50,7 @@ public final class Cloner {
         public boolean sameLength = true;
         public boolean tintIcon = true;
         public boolean badgeIcon = true;
+        public int badgeScale = Icon.DEFAULT_BADGE_SCALE;
         public boolean multiColor = true;
         public boolean flipIcon = false;
         public int rotateIcon = 0;
@@ -996,7 +997,8 @@ public final class Cloner {
             boolean tintOnly = "background".equals(role);
             boolean layer = "foreground".equals(role);
             byte[] painted = Icon.paint(bytes, opts.cloneNumber, ICON_STRENGTH,
-                    drawBadge && !tintOnly, layer, opts.tintIcon, opts.flipIcon, opts.rotateIcon, opts.badgeText, opts.multiColor);
+                    drawBadge && !tintOnly, layer, opts.tintIcon, opts.flipIcon, opts.rotateIcon,
+                    opts.badgeText, opts.multiColor, opts.badgeScale);
             if (painted != bytes) out.put(path, painted);
         }
         Log.i("openappcc", "icons painted=" + out.size() + "/" + wanted.size());
