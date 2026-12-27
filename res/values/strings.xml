@@ -16,4 +16,8 @@
     <string name="select_app">Select App</string>
     <string name="minus">-</string>
     <string name="plus">+</string>
+    <string name="shortcut_apps">Installed</string>
+    <string name="shortcut_clones">Clones</string>
+    <string name="shortcut_apks">APKs</string>
+    <string name="shortcut_pick_apk">Pick APK</string>
 </resources>

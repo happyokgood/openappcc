@@ -45,6 +45,9 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="8dp"
             android:background="@drawable/bg_chip_active"
+            android:contentDescription="Pick external APK or XAPK"
+            android:gravity="center"
+            android:minHeight="36dp"
             android:paddingStart="12dp"
             android:paddingTop="6dp"
             android:paddingEnd="12dp"
@@ -59,18 +62,21 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill"
-            android:backgroundTint="#1E293B"
+            android:backgroundTint="@color/top_btn_bg"
+            android:contentDescription="Rescan installed apps and clones"
+            android:gravity="center"
+            android:minHeight="36dp"
             android:paddingStart="12dp"
             android:paddingTop="6dp"
             android:paddingEnd="12dp"
             android:paddingBottom="6dp"
             android:text="Rescan"
-            android:textColor="#E2E8F0"
+            android:textColor="@color/top_btn_fg"
             android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- 3-Tab Segmented Bar -->
+    <!-- 4-Tab Segmented Bar -->
     <LinearLayout
         android:id="@+id/tabBar"
         android:layout_width="match_parent"
@@ -206,20 +212,40 @@
                 android:paddingEnd="12dp"
                 android:paddingBottom="6dp">
 
-                <EditText
-                    android:id="@+id/search"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="42dp"
                     android:background="@drawable/bg_search"
-                    android:hint="@string/search_hint"
-                    android:imeOptions="actionSearch"
-                    android:inputType="text"
-                    android:maxLines="1"
-                    android:paddingStart="16dp"
-                    android:paddingEnd="16dp"
-                    android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_muted"
-                    android:textSize="14sp" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <EditText
+                        android:id="@+id/search"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:background="@android:color/transparent"
+                        android:hint="@string/search_hint"
+                        android:imeOptions="actionSearch"
+                        android:inputType="text"
+                        android:maxLines="1"
+                        android:paddingStart="16dp"
+                        android:paddingEnd="8dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="14sp" />
+
+                    <TextView
+                        android:id="@+id/searchClear"
+                        android:layout_width="38dp"
+                        android:layout_height="match_parent"
+                        android:contentDescription="Clear search"
+                        android:gravity="center"
+                        android:text="&#215;"
+                        android:textColor="@color/text_muted"
+                        android:textSize="18sp"
+                        android:visibility="gone" />
+                </LinearLayout>
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -284,18 +310,34 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <ListView
-                android:id="@+id/apps"
+            <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_weight="1"
-                android:clipToPadding="false"
-                android:divider="@android:color/transparent"
-                android:dividerHeight="8dp"
-                android:paddingStart="12dp"
-                android:paddingTop="2dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="8dp" />
+                android:layout_weight="1">
+
+                <ListView
+                    android:id="@+id/apps"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:divider="@android:color/transparent"
+                    android:dividerHeight="8dp"
+                    android:paddingStart="12dp"
+                    android:paddingTop="2dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="8dp" />
+
+                <TextView
+                    android:id="@+id/appsEmpty"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="24dp"
+                    android:text="No matching apps found.\nTry clearing search or switching to All Apps."
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <!-- Bottom Action Dock -->
             <LinearLayout
@@ -382,6 +424,44 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_search"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/clonesSearch"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:hint="Search clones..."
+                    android:imeOptions="actionSearch"
+                    android:inputType="text"
+                    android:maxLines="1"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="8dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/clonesSearchClear"
+                    android:layout_width="38dp"
+                    android:layout_height="match_parent"
+                    android:contentDescription="Clear clones search"
+                    android:gravity="center"
+                    android:text="&#215;"
+                    android:textColor="@color/text_muted"
+                    android:textSize="18sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
@@ -432,30 +512,34 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <ListView
-                android:id="@+id/clonesList"
+            <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_weight="1"
-                android:clipToPadding="false"
-                android:divider="@android:color/transparent"
-                android:dividerHeight="8dp"
-                android:paddingStart="12dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="10dp" />
+                android:layout_weight="1">
 
-            <TextView
-                android:id="@+id/clonesEmpty"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:padding="24dp"
-                android:text="No openappcc clones installed yet.\nTap any app on the Installed tab to customize and clone it."
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp"
-                android:visibility="gone" />
+                <ListView
+                    android:id="@+id/clonesList"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:divider="@android:color/transparent"
+                    android:dividerHeight="8dp"
+                    android:paddingStart="12dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="10dp" />
+
+                <TextView
+                    android:id="@+id/clonesEmpty"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="24dp"
+                    android:text="No openappcc clones installed yet.\nTap any app on the Installed tab to customize and clone it."
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -514,30 +598,72 @@
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
-            <ListView
-                android:id="@+id/apksList"
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:clipToPadding="false"
-                android:divider="@android:color/transparent"
-                android:dividerHeight="8dp"
-                android:paddingStart="12dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="10dp" />
+                android:layout_height="40dp"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_search"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/apksEmpty"
+                <EditText
+                    android:id="@+id/apksSearch"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:hint="Search created APKs..."
+                    android:imeOptions="actionSearch"
+                    android:inputType="text"
+                    android:maxLines="1"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="8dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/apksSearchClear"
+                    android:layout_width="38dp"
+                    android:layout_height="match_parent"
+                    android:contentDescription="Clear APKs search"
+                    android:gravity="center"
+                    android:text="&#215;"
+                    android:textColor="@color/text_muted"
+                    android:textSize="18sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:padding="24dp"
-                android:text="No created APKs yet.\nBuilt APKs appear here after cloning."
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp"
-                android:visibility="gone" />
+                android:layout_weight="1">
+
+                <ListView
+                    android:id="@+id/apksList"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:divider="@android:color/transparent"
+                    android:dividerHeight="8dp"
+                    android:paddingStart="12dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="10dp" />
+
+                <TextView
+                    android:id="@+id/apksEmpty"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="24dp"
+                    android:text="No created APKs yet.\nBuilt APKs appear here after cloning."
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -719,6 +845,35 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
+                            android:text="Appearance (API 31+)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Spinner
+                            android:id="@+id/defThemeMode"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingTop="6dp"
+                        android:paddingBottom="6dp">
+
+                        <ImageView
+                            android:id="@+id/defBadgePreview"
+                            android:layout_width="38dp"
+                            android:layout_height="38dp"
+                            android:layout_marginEnd="10dp"
+                            android:contentDescription="Sample badge icon preview" />
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
                             android:text="Icon Badge Size"
                             android:textColor="@color/text_primary"
                             android:textSize="13sp" />
@@ -766,7 +921,7 @@
                         android:id="@+id/defSpoofSig"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:checked="false"
+                        android:checked="true"
                         android:paddingTop="6dp"
                         android:paddingBottom="6dp"
                         android:text="Spoof Original Signature (Hook)"
@@ -839,6 +994,17 @@
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
+                    <Switch
+                        android:id="@+id/defAutoDeleteApk"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="false"
+                        android:paddingTop="6dp"
+                        android:paddingBottom="6dp"
+                        android:text="Auto-Delete Staged APK After Install"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
                     <Button
                         android:id="@+id/settingsResetDefaults"
                         style="?android:attr/borderlessButtonStyle"
@@ -866,6 +1032,40 @@
                     android:textColor="@android:color/white"
                     android:textSize="14sp"
                     android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/settingsExportPrefs"
+                        style="?android:attr/borderlessButtonStyle"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_secondary"
+                        android:text="Export Settings"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/settingsImportPrefs"
+                        style="?android:attr/borderlessButtonStyle"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_secondary"
+                        android:text="Import Settings"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <Button
                     android:id="@+id/settingsClearCache"

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutId="apps"
+        android:shortcutShortLabel="@string/shortcut_apps">
+        <intent
+            android:action="io.openappcc.action.APPS"
+            android:targetClass="io.openappcc.MainActivity"
+            android:targetPackage="io.openappcc" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutId="clones"
+        android:shortcutShortLabel="@string/shortcut_clones">
+        <intent
+            android:action="io.openappcc.action.CLONES"
+            android:targetClass="io.openappcc.MainActivity"
+            android:targetPackage="io.openappcc" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutId="apks"
+        android:shortcutShortLabel="@string/shortcut_apks">
+        <intent
+            android:action="io.openappcc.action.APKS"
+            android:targetClass="io.openappcc.MainActivity"
+            android:targetPackage="io.openappcc" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutId="pick_apk"
+        android:shortcutShortLabel="@string/shortcut_pick_apk">
+        <intent
+            android:action="io.openappcc.action.PICK_APK"
+            android:targetClass="io.openappcc.MainActivity"
+            android:targetPackage="io.openappcc" />
+    </shortcut>
+</shortcuts>

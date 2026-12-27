@@ -18,4 +18,8 @@
     <color name="warn_fg">#B45309</color>
     <color name="danger_bg">#FEE2E2</color>
     <color name="danger_fg">#DC2626</color>
+    <color name="pill_bg">#E2E8F0</color>
+    <color name="other_tool_pill">#475569</color>
+    <color name="top_btn_bg">#1E293B</color>
+    <color name="top_btn_fg">#E2E8F0</color>
 </resources>

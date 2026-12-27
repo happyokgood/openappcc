@@ -3,7 +3,10 @@ package io.openappcc;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
+import android.app.UiModeManager;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -23,6 +26,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -40,6 +45,8 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
@@ -67,11 +74,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * openappcc Android UI: 3-tab controller (Installed / Clones / Settings),
+ * openappcc Android UI: 4-tab controller (Installed / Clones / APKs / Settings),
  * Clone Studio dialog with live icon preview, on-device APK Doctor, and split-aware PackageInstaller.
  */
 public class MainActivity extends Activity {
@@ -85,6 +93,9 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_EXT_TREE = 408;
     private static final int REQ_SAVE_EXT_EXPORT = 409;
     private static final int REQ_REPLACE_UNINSTALL = 410;
+    private static final int REQ_EXPORT_PREFS = 411;
+    private static final int REQ_IMPORT_PREFS = 412;
+    private static final int REQ_PICK_CUSTOM_ICON = 413;
     private static final String PREFS = "openappcc_prefs";
     private File pendingExportApk;
     private CloneRow pendingUpdateClone;
@@ -95,6 +106,9 @@ public class MainActivity extends Activity {
     private File pendingSeedDataFile;
     private File pendingPreloadedSeedFile;
     private Button pendingSeedDataBtn;
+    private File pendingCustomIconFile;
+    private Button pendingCustomIconBtn;
+    private Runnable pendingCustomIconRefresh;
     private byte[] cachedCloneSignerBytes;
     private List<File> pendingReplaceFiles;
     private String pendingReplacePkg;
@@ -142,14 +156,19 @@ public class MainActivity extends Activity {
     private BroadcastReceiver pkgReceiver;
 
     private final List<AppRow> allApps = new ArrayList<>();
+    private final Map<String, AppRow> allAppsByPkg = new HashMap<>();
     private final List<AppRow> shownApps = new ArrayList<>();
     private final List<CloneRow> cloneRows = new ArrayList<>();
     private final List<CloneRow> shownClones = new ArrayList<>();
     private final List<CreatedApkRow> createdApks = new ArrayList<>();
+    private final List<CreatedApkRow> shownApks = new ArrayList<>();
+    private final java.text.SimpleDateFormat fmtApkDate = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
 
     private boolean showAllApps = false;
     private int clonesFilter = 0; // 0 = openappcc only, 1 = Other Tools only, 2 = All
     private String searchQuery = "";
+    private String clonesSearchQuery = "";
+    private String apksSearchQuery = "";
     private int currentTab = 0;
 
     private TextView tabApps, tabClones, tabApks, tabSettings;
@@ -158,6 +177,7 @@ public class MainActivity extends Activity {
     private TextView summaryView, clonesSummaryView, clonesEmptyView;
     private TextView apksSummaryView, apksEmptyView;
     private TextView chipClonesOpen, chipClonesOther, chipClonesAll;
+    private Button cloneSelectedBtn;
     private EditText numbersInput;
     private AppsAdapter appsAdapter;
     private ClonesAdapter clonesAdapter;
@@ -165,9 +185,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        applySavedThemeMode();
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
 
         tabApps = findViewById(R.id.tabApps);
         tabClones = findViewById(R.id.tabClones);
@@ -206,8 +227,22 @@ public class MainActivity extends Activity {
         findViewById(R.id.apksRefresh).setOnClickListener(v -> scanCreatedApks());
         findViewById(R.id.apksDeleteAll).setOnClickListener(v -> confirmDeleteAllCreatedApks());
         findViewById(R.id.clonesExportOther).setOnClickListener(v -> showOtherToolExportPicker());
-        findViewById(R.id.cloneSelected).setOnClickListener(v -> cloneBatchSelected());
+        cloneSelectedBtn = findViewById(R.id.cloneSelected);
+        cloneSelectedBtn.setOnClickListener(v -> cloneBatchSelected());
         findViewById(R.id.settingsClearCache).setOnClickListener(v -> clearCloneCache());
+        findViewById(R.id.settingsExportPrefs).setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/json")
+                    .putExtra(Intent.EXTRA_TITLE, "openappcc-settings.json");
+            startActivityForResult(i, REQ_EXPORT_PREFS);
+        });
+        findViewById(R.id.settingsImportPrefs).setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*");
+            startActivityForResult(i, REQ_IMPORT_PREFS);
+        });
 
         TextView chipUser = findViewById(R.id.chipUser);
         TextView chipAll = findViewById(R.id.chipAll);
@@ -241,29 +276,62 @@ public class MainActivity extends Activity {
         });
 
         EditText search = findViewById(R.id.search);
+        View searchClear = findViewById(R.id.searchClear);
+        searchClear.setOnClickListener(v -> search.setText(""));
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
                 searchQuery = s == null ? "" : s.toString().trim().toLowerCase(Locale.US);
+                searchClear.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
                 applyFilter();
             }
         });
 
+        EditText clonesSearch = findViewById(R.id.clonesSearch);
+        View clonesSearchClear = findViewById(R.id.clonesSearchClear);
+        clonesSearchClear.setOnClickListener(v -> clonesSearch.setText(""));
+        clonesSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                clonesSearchQuery = s == null ? "" : s.toString().trim().toLowerCase(Locale.US);
+                clonesSearchClear.setVisibility(clonesSearchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                applyClonesFilter();
+            }
+        });
+
+        EditText apksSearch = findViewById(R.id.apksSearch);
+        View apksSearchClear = findViewById(R.id.apksSearchClear);
+        apksSearchClear.setOnClickListener(v -> apksSearch.setText(""));
+        apksSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                apksSearchQuery = s == null ? "" : s.toString().trim().toLowerCase(Locale.US);
+                apksSearchClear.setVisibility(apksSearchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                applyApksFilter();
+            }
+        });
+
         ListView appsList = findViewById(R.id.apps);
+        appsList.setEmptyView(findViewById(R.id.appsEmpty));
         appsAdapter = new AppsAdapter();
         appsList.setAdapter(appsAdapter);
 
         ListView clonesList = findViewById(R.id.clonesList);
+        clonesList.setEmptyView(clonesEmptyView);
         clonesAdapter = new ClonesAdapter();
         clonesList.setAdapter(clonesAdapter);
 
         ListView apksList = findViewById(R.id.apksList);
+        apksList.setEmptyView(apksEmptyView);
         apksAdapter = new CreatedApksAdapter();
         apksList.setAdapter(apksAdapter);
 
         setupSettings();
         selectTab(0);
+        handleShortcutIntent(getIntent());
         registerPackageReceiver();
         worker.execute(this::sweepStalePickedCache);
         scanInstalled();
@@ -434,6 +502,32 @@ public class MainActivity extends Activity {
         bindPrefSwitch(R.id.defSameLength, "sameLength", true);
         bindPrefSwitch(R.id.defTintIcon, "tintIcon", true);
         bindPrefSwitch(R.id.defBadgeIcon, "badgeIcon", true);
+        Spinner defThemeMode = findViewById(R.id.defThemeMode);
+        ArrayAdapter<String> themeAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"System", "Light", "Dark"});
+        themeAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        defThemeMode.setOnItemSelectedListener(null);
+        defThemeMode.setAdapter(themeAdp);
+        final int curThemeMode = prefs.getInt("themeMode", 0);
+        defThemeMode.setSelection(Math.max(0, Math.min(2, curThemeMode)));
+        defThemeMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (prefs.getInt("themeMode", 0) == position) return;
+                prefs.edit().putInt("themeMode", position).apply();
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    applySavedThemeMode();
+                    recreate();
+                } else {
+                    Toast.makeText(MainActivity.this, "Follows system dark mode on Android 10–11", Toast.LENGTH_SHORT).show();
+                }
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
+        ImageView defBadgePreview = findViewById(R.id.defBadgePreview);
+        final Drawable selfIcon = getApplicationInfo().loadIcon(getPackageManager());
         Spinner defBadgeSize = findViewById(R.id.defBadgeSize);
         int[] badgeScaleVals = {70, 85, 100, 115};
         ArrayAdapter<String> badgeSizeAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
@@ -450,10 +544,19 @@ public class MainActivity extends Activity {
             }
         }
         defBadgeSize.setSelection(selIdx);
+        Runnable updateDefBadgePreview = () -> {
+            int pos = defBadgeSize.getSelectedItemPosition();
+            int sc = (pos >= 0 && pos < badgeScaleVals.length) ? badgeScaleVals[pos] : Icon.DEFAULT_BADGE_SCALE;
+            Bitmap bmp = Icon.paintBitmap(selfIcon, 1, Cloner.ICON_STRENGTH, true, true, false, 0, "", true, sc);
+            if (bmp != null) defBadgePreview.setImageBitmap(bmp);
+            else defBadgePreview.setImageDrawable(selfIcon);
+        };
+        updateDefBadgePreview.run();
         defBadgeSize.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 prefs.edit().putInt("badgeScale", badgeScaleVals[position]).apply();
+                updateDefBadgePreview.run();
             }
             @Override
             public void onNothingSelected(AdapterView<?> parent) {}
@@ -468,10 +571,19 @@ public class MainActivity extends Activity {
         bindPrefSwitch(R.id.defStandalone, "standalone", false);
         bindPrefSwitch(R.id.defNoAutostart, "noAutostart", false);
         bindPrefSwitch(R.id.defNoCrash, "noCrashReporters", false);
+        bindPrefSwitch(R.id.defAutoDeleteApk, "autoDeleteApk", false);
         findViewById(R.id.settingsResetDefaults).setOnClickListener(v -> {
-            prefs.edit().clear().apply();
+            SharedPreferences.Editor ed = prefs.edit();
+            for (String k : new String[]{
+                    "sameLength", "tintIcon", "badgeIcon", "badgeScale", "multiColor",
+                    "patchDex", "renameClasses", "spoofSignature", "spoofAndroidId",
+                    "keepDeviceAbiOnly", "compressNativeLibs", "standalone",
+                    "noAutostart", "noCrashReporters", "autoDeleteApk"}) {
+                ed.remove(k);
+            }
+            ed.apply();
             setupSettings();
-            Toast.makeText(this, "Default settings reset", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Global defaults reset (per-app profiles kept)", Toast.LENGTH_SHORT).show();
         });
     }
 
@@ -567,6 +679,38 @@ public class MainActivity extends Activity {
         d.customLocale = prefs.getString(p + "customLocale", "");
         d.customModel = prefs.getString(p + "customModel", "");
         d.rotationLock = prefs.getString(p + "rotationLock", null);
+        d.badgeScale = prefs.getInt(p + "badgeScale", d.badgeScale);
+        d.keepAbi = prefs.getString(p + "keepAbi", null);
+        d.customVersionCode = prefs.getString(p + "customVersionCode", "");
+        d.largeHeap = prefs.getBoolean(p + "largeHeap", false);
+        d.supportsRtl = prefs.getString(p + "supportsRtl", null);
+        d.maxAspect = prefs.getBoolean(p + "maxAspect", false);
+        d.resizeableActivity = prefs.getBoolean(p + "resizeableActivity", false);
+        d.disableHardwareAccel = prefs.getBoolean(p + "disableHardwareAccel", false);
+        d.installLocation = prefs.getInt(p + "installLocation", -1);
+        d.stripInternet = prefs.getBoolean(p + "stripInternet", false);
+        d.stripNotifications = prefs.getBoolean(p + "stripNotifications", false);
+        d.noCleartextTraffic = prefs.getBoolean(p + "noCleartextTraffic", false);
+        d.webViewOptOut = prefs.getBoolean(p + "webViewOptOut", false);
+        d.iconPadding = prefs.getInt(p + "iconPadding", 0);
+        d.removeLauncherIcon = prefs.getBoolean(p + "removeLauncherIcon", false);
+        d.stripCameraMic = prefs.getBoolean(p + "stripCameraMic", false);
+        d.stripWakeNfcUsb = prefs.getBoolean(p + "stripWakeNfcUsb", false);
+        d.noRelayoutOnRotate = prefs.getBoolean(p + "noRelayoutOnRotate", false);
+        d.showOnLockScreen = prefs.getBoolean(p + "showOnLockScreen", false);
+        d.enablePip = prefs.getBoolean(p + "enablePip", false);
+        d.singleProcess = prefs.getBoolean(p + "singleProcess", false);
+        d.keepScreenOn = prefs.getBoolean(p + "keepScreenOn", false);
+        d.immersiveMode = prefs.getBoolean(p + "immersiveMode", false);
+        d.clearCacheOnExit = prefs.getBoolean(p + "clearCacheOnExit", false);
+        d.webViewDebug = prefs.getBoolean(p + "webViewDebug", false);
+        d.jvmProxy = prefs.getString(p + "jvmProxy", "");
+        d.buildProps = prefs.getString(p + "buildProps", "");
+        d.forceCloseOnExit = prefs.getBoolean(p + "forceCloseOnExit", false);
+        d.lockPinHash = prefs.getString(p + "lockPinHash", null);
+        d.biometricLock = prefs.getBoolean(p + "biometricLock", false);
+        d.exposeDocumentsProvider = prefs.getBoolean(p + "exposeDocumentsProvider", false);
+        d.trustUserCa = prefs.getBoolean(p + "trustUserCa", false);
         return d;
     }
 
@@ -604,6 +748,38 @@ public class MainActivity extends Activity {
                 .putString(p + "customLocale", o.customLocale != null ? o.customLocale : "")
                 .putString(p + "customModel", o.customModel != null ? o.customModel : "")
                 .putString(p + "rotationLock", o.rotationLock)
+                .putInt(p + "badgeScale", o.badgeScale)
+                .putString(p + "keepAbi", o.keepAbi)
+                .putString(p + "customVersionCode", o.customVersionCode != null ? o.customVersionCode : "")
+                .putBoolean(p + "largeHeap", o.largeHeap)
+                .putString(p + "supportsRtl", o.supportsRtl)
+                .putBoolean(p + "maxAspect", o.maxAspect)
+                .putBoolean(p + "resizeableActivity", o.resizeableActivity)
+                .putBoolean(p + "disableHardwareAccel", o.disableHardwareAccel)
+                .putInt(p + "installLocation", o.installLocation)
+                .putBoolean(p + "stripInternet", o.stripInternet)
+                .putBoolean(p + "stripNotifications", o.stripNotifications)
+                .putBoolean(p + "noCleartextTraffic", o.noCleartextTraffic)
+                .putBoolean(p + "webViewOptOut", o.webViewOptOut)
+                .putInt(p + "iconPadding", o.iconPadding)
+                .putBoolean(p + "removeLauncherIcon", o.removeLauncherIcon)
+                .putBoolean(p + "stripCameraMic", o.stripCameraMic)
+                .putBoolean(p + "stripWakeNfcUsb", o.stripWakeNfcUsb)
+                .putBoolean(p + "noRelayoutOnRotate", o.noRelayoutOnRotate)
+                .putBoolean(p + "showOnLockScreen", o.showOnLockScreen)
+                .putBoolean(p + "enablePip", o.enablePip)
+                .putBoolean(p + "singleProcess", o.singleProcess)
+                .putBoolean(p + "keepScreenOn", o.keepScreenOn)
+                .putBoolean(p + "immersiveMode", o.immersiveMode)
+                .putBoolean(p + "clearCacheOnExit", o.clearCacheOnExit)
+                .putBoolean(p + "webViewDebug", o.webViewDebug)
+                .putString(p + "jvmProxy", o.jvmProxy != null ? o.jvmProxy : "")
+                .putString(p + "buildProps", o.buildProps != null ? o.buildProps : "")
+                .putBoolean(p + "forceCloseOnExit", o.forceCloseOnExit)
+                .putString(p + "lockPinHash", o.lockPinHash)
+                .putBoolean(p + "biometricLock", o.biometricLock)
+                .putBoolean(p + "exposeDocumentsProvider", o.exposeDocumentsProvider)
+                .putBoolean(p + "trustUserCa", o.trustUserCa)
                 .apply();
     }
 
@@ -734,6 +910,8 @@ public class MainActivity extends Activity {
                 }
                 allApps.clear();
                 allApps.addAll(scannedApps);
+                allAppsByPkg.clear();
+                for (AppRow ar : allApps) allAppsByPkg.put(ar.pkg, ar);
                 cloneRows.clear();
                 cloneRows.addAll(scannedClones);
                 boolean hasUserApp = false;
@@ -777,6 +955,52 @@ public class MainActivity extends Activity {
         summaryView.setText(shownApps.size() + " apps shown (" + cloneRows.size() + " clones installed)");
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShortcutIntent(intent);
+    }
+
+    private void handleShortcutIntent(Intent intent) {
+        if (intent == null || intent.getAction() == null) return;
+        String act = intent.getAction();
+        if ("io.openappcc.action.APPS".equals(act)) selectTab(0);
+        else if ("io.openappcc.action.CLONES".equals(act)) selectTab(1);
+        else if ("io.openappcc.action.APKS".equals(act)) selectTab(2);
+        else if ("io.openappcc.action.PICK_APK".equals(act)) openApkPicker();
+    }
+
+    private static String makeSaltedPinHash(String pin) throws Exception {
+        byte[] salt = new byte[16];
+        new java.security.SecureRandom().nextBytes(salt);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : salt) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        String saltHex = sb.toString();
+        return saltHex + ":" + Cloner.sha256Hex((saltHex + ":" + pin).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void applySavedThemeMode() {
+        if (android.os.Build.VERSION.SDK_INT >= 31 && prefs != null) {
+            int m = prefs.getInt("themeMode", 0);
+            UiModeManager um = (UiModeManager) getSystemService(UI_MODE_SERVICE);
+            if (um != null) {
+                int target = m == 1 ? UiModeManager.MODE_NIGHT_NO
+                        : (m == 2 ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_AUTO);
+                um.setApplicationNightMode(target);
+            }
+        }
+    }
+
+    private void updateSelectionHint() {
+        if (cloneSelectedBtn == null) return;
+        int cnt = 0;
+        for (AppRow r : allApps) {
+            if (r.selected) cnt++;
+        }
+        cloneSelectedBtn.setText(cnt > 0 ? ("Clone " + cnt + " Selected") : getString(R.string.clone_selected));
+    }
+
     private void applyClonesFilter() {
         shownClones.clear();
         int otherCount = 0;
@@ -784,6 +1008,12 @@ public class MainActivity extends Activity {
             if (c.isOtherTool) otherCount++;
             if (clonesFilter == 0 && c.isOtherTool) continue;
             if (clonesFilter == 1 && !c.isOtherTool) continue;
+            if (!clonesSearchQuery.isEmpty()) {
+                boolean hit = c.label.toLowerCase(Locale.US).contains(clonesSearchQuery)
+                        || c.pkg.toLowerCase(Locale.US).contains(clonesSearchQuery)
+                        || (c.origPkg != null && c.origPkg.toLowerCase(Locale.US).contains(clonesSearchQuery));
+                if (!hit) continue;
+            }
             shownClones.add(c);
         }
         int openCount = cloneRows.size() - otherCount;
@@ -795,11 +1025,31 @@ public class MainActivity extends Activity {
             styleChip(chipClonesOther, clonesFilter == 1);
             styleChip(chipClonesAll, clonesFilter == 2);
         }
-        clonesEmptyView.setText(clonesFilter == 1
-                ? "No other-tool clones detected."
-                : "No openappcc clones installed yet.\nTap any app on the Installed tab to customize and clone it.");
+        clonesEmptyView.setText(!clonesSearchQuery.isEmpty()
+                ? "No clones match \"" + clonesSearchQuery + "\"."
+                : (clonesFilter == 1
+                        ? "No other-tool clones detected."
+                        : "No openappcc clones installed yet.\nTap any app on the Installed tab to customize and clone it."));
         clonesEmptyView.setVisibility(shownClones.isEmpty() ? View.VISIBLE : View.GONE);
         clonesAdapter.notifyDataSetChanged();
+    }
+
+    private void applyApksFilter() {
+        shownApks.clear();
+        for (CreatedApkRow r : createdApks) {
+            if (!apksSearchQuery.isEmpty()) {
+                boolean hit = r.label.toLowerCase(Locale.US).contains(apksSearchQuery)
+                        || r.pkg.toLowerCase(Locale.US).contains(apksSearchQuery)
+                        || (r.origPkg != null && r.origPkg.toLowerCase(Locale.US).contains(apksSearchQuery));
+                if (!hit) continue;
+            }
+            shownApks.add(r);
+        }
+        apksEmptyView.setText(!apksSearchQuery.isEmpty()
+                ? "No created APKs match \"" + apksSearchQuery + "\"."
+                : "No created APKs yet.\nBuilt APKs appear here after cloning.");
+        apksEmptyView.setVisibility(shownApks.isEmpty() ? View.VISIBLE : View.GONE);
+        if (apksAdapter != null) apksAdapter.notifyDataSetChanged();
     }
 
     static List<Integer> parseNumbers(String raw, int nextFree, int fallbackCount) {
@@ -852,6 +1102,7 @@ public class MainActivity extends Activity {
         EditText labelEt = view.findViewById(R.id.dlgLabel);
         EditText customPkgEt = view.findViewById(R.id.dlgCustomPkg);
         EditText versionNameEt = view.findViewById(R.id.dlgVersionName);
+        EditText versionCodeEt = view.findViewById(R.id.dlgVersionCode);
         EditText badgeTextEt = view.findViewById(R.id.dlgBadgeText);
 
         Switch swSameLength = view.findViewById(R.id.swSameLength);
@@ -860,14 +1111,24 @@ public class MainActivity extends Activity {
         Switch swMultiColor = view.findViewById(R.id.swMultiColor);
         Switch swFlipIcon = view.findViewById(R.id.swFlipIcon);
         Spinner spRotateIcon = view.findViewById(R.id.spRotateIcon);
+        Spinner spBadgeSize = view.findViewById(R.id.spBadgeSize);
+        Spinner spIconPadding = view.findViewById(R.id.spIconPadding);
+        Switch swRemoveLauncher = view.findViewById(R.id.swRemoveLauncher);
+        Switch swSingleProcess = view.findViewById(R.id.swSingleProcess);
         Switch swPatchDex = view.findViewById(R.id.swPatchDex);
         Switch swRenameClasses = view.findViewById(R.id.swRenameClasses);
         Switch swSpoofSig = view.findViewById(R.id.swSpoofSig);
         Switch swKeepDeviceAbi = view.findViewById(R.id.swKeepDeviceAbi);
+        Spinner spKeepAbi = view.findViewById(R.id.spKeepAbi);
         Switch swCompressNative = view.findViewById(R.id.swCompressNative);
         Switch swExportOnly = view.findViewById(R.id.swExportOnly);
         Switch swStripUid = view.findViewById(R.id.swStripSharedUid);
         Spinner spMinSdk = view.findViewById(R.id.spMinSdk);
+        Spinner spInstallLocation = view.findViewById(R.id.spInstallLocation);
+        Switch swLargeHeap = view.findViewById(R.id.swLargeHeap);
+        Button btnPickCustomIcon = view.findViewById(R.id.btnPickCustomIcon);
+        pendingCustomIconFile = null;
+        pendingCustomIconBtn = btnPickCustomIcon;
         Button btnPickSeedData = view.findViewById(R.id.btnPickSeedData);
         pendingSeedDataFile = preloadedSeed;
         pendingSeedDataBtn = btnPickSeedData;
@@ -902,11 +1163,63 @@ public class MainActivity extends Activity {
         EditText customLocaleEt = view.findViewById(R.id.dlgCustomLocale);
         EditText customModelEt = view.findViewById(R.id.dlgCustomModel);
         Spinner spRotation = view.findViewById(R.id.spRotation);
+        Spinner spSupportsRtl = view.findViewById(R.id.spSupportsRtl);
+        Switch swMaxAspect = view.findViewById(R.id.swMaxAspect);
+        Switch swResizeable = view.findViewById(R.id.swResizeable);
+        Switch swDisableHwAccel = view.findViewById(R.id.swDisableHwAccel);
+        Switch swStripInternet = view.findViewById(R.id.swStripInternet);
+        Switch swStripNotif = view.findViewById(R.id.swStripNotif);
+        Switch swNoCleartext = view.findViewById(R.id.swNoCleartext);
+        Switch swTrustUserCa = view.findViewById(R.id.swTrustUserCa);
+        Switch swExposeDocs = view.findViewById(R.id.swExposeDocs);
+        Switch swWebViewOptOut = view.findViewById(R.id.swWebViewOptOut);
+        Switch swStripCameraMic = view.findViewById(R.id.swStripCameraMic);
+        Switch swStripWakeNfcUsb = view.findViewById(R.id.swStripWakeNfcUsb);
+        Switch swNoRelayout = view.findViewById(R.id.swNoRelayout);
+        Switch swShowLockScreen = view.findViewById(R.id.swShowLockScreen);
+        Switch swEnablePip = view.findViewById(R.id.swEnablePip);
+        Switch swKeepScreenOn = view.findViewById(R.id.swKeepScreenOn);
+        Switch swImmersive = view.findViewById(R.id.swImmersive);
+        Switch swClearOnExit = view.findViewById(R.id.swClearOnExit);
+        Switch swForceCloseExit = view.findViewById(R.id.swForceCloseExit);
+        Switch swBiometricLock = view.findViewById(R.id.swBiometricLock);
+        EditText lockPinEt = view.findViewById(R.id.dlgLockPin);
+        Switch swWebViewDebug = view.findViewById(R.id.swWebViewDebug);
+        EditText jvmProxyEt = view.findViewById(R.id.dlgJvmProxy);
+        EditText buildPropsEt = view.findViewById(R.id.dlgBuildProps);
 
         ArrayAdapter<String> iconRotAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
                 new String[]{"0°", "90°", "180°", "270°"});
         iconRotAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spRotateIcon.setAdapter(iconRotAdp);
+
+        final int[] badgeScaleVals = {70, 85, 100, 115};
+        ArrayAdapter<String> badgeSizeAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"Small (70%)", "Normal (85%)", "Large (100%)", "XL (115%)"});
+        badgeSizeAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spBadgeSize.setAdapter(badgeSizeAdp);
+
+        final int[] paddingVals = {0, 5, 10, 15, 20, 25};
+        ArrayAdapter<String> padAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"0%", "5%", "10%", "15%", "20%", "25%"});
+        padAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spIconPadding.setAdapter(padAdp);
+
+        final String[] abiVals = {null, "device", "arm64-v8a", "armeabi-v7a", "x86_64"};
+        ArrayAdapter<String> abiAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"All ABIs", "Device Primary", "arm64-v8a", "armeabi-v7a", "x86_64"});
+        abiAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spKeepAbi.setAdapter(abiAdp);
+
+        ArrayAdapter<String> instLocAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"No change", "Auto (0)", "Prefer External (2)"});
+        instLocAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spInstallLocation.setAdapter(instLocAdp);
+
+        ArrayAdapter<String> rtlAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"No change", "True", "False"});
+        rtlAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spSupportsRtl.setAdapter(rtlAdp);
 
         ArrayAdapter<String> sdkAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
                 new String[]{"Off (keep)", "API 31 (Android 12)", "API 34 (Android 14)"});
@@ -935,6 +1248,29 @@ public class MainActivity extends Activity {
             spRotateIcon.setSelection(Math.max(0, Math.min(3, (o.rotateIcon / 90) % 4)));
             badgeTextEt.setText(o.badgeText != null ? o.badgeText : "");
             versionNameEt.setText(o.customVersionName != null ? o.customVersionName : "");
+            versionCodeEt.setText(o.customVersionCode != null ? o.customVersionCode : "");
+            int bsIdx = 1;
+            for (int bi = 0; bi < badgeScaleVals.length; bi++) {
+                if (badgeScaleVals[bi] == o.badgeScale) {
+                    bsIdx = bi;
+                    break;
+                }
+            }
+            spBadgeSize.setSelection(bsIdx);
+            int abiIdx = 0;
+            if (o.keepAbi != null && !o.keepAbi.isEmpty()) {
+                for (int ai = 2; ai < abiVals.length; ai++) {
+                    if (o.keepAbi.equals(abiVals[ai])) {
+                        abiIdx = ai;
+                        break;
+                    }
+                }
+            } else if (o.keepDeviceAbiOnly) {
+                abiIdx = 1;
+            }
+            spKeepAbi.setSelection(abiIdx);
+            spInstallLocation.setSelection(o.installLocation == 0 ? 1 : (o.installLocation == 2 ? 2 : 0));
+            swLargeHeap.setChecked(o.largeHeap);
             swPatchDex.setChecked(o.patchDex);
             swRenameClasses.setChecked(o.renameClasses);
             swSpoofSig.setChecked(o.spoofSignature);
@@ -956,13 +1292,54 @@ public class MainActivity extends Activity {
             customLocaleEt.setText(o.customLocale != null ? o.customLocale : "");
             customModelEt.setText(o.customModel != null ? o.customModel : "");
             spRotation.setSelection("portrait".equals(o.rotationLock) ? 1 : ("landscape".equals(o.rotationLock) ? 2 : 0));
+            spSupportsRtl.setSelection("true".equals(o.supportsRtl) ? 1 : ("false".equals(o.supportsRtl) ? 2 : 0));
+            swMaxAspect.setChecked(o.maxAspect);
+            swResizeable.setChecked(o.resizeableActivity);
+            swDisableHwAccel.setChecked(o.disableHardwareAccel);
+            swStripInternet.setChecked(o.stripInternet);
+            swStripNotif.setChecked(o.stripNotifications);
+            swNoCleartext.setChecked(o.noCleartextTraffic);
+            swTrustUserCa.setChecked(o.trustUserCa);
+            swExposeDocs.setChecked(o.exposeDocumentsProvider);
+            swWebViewOptOut.setChecked(o.webViewOptOut);
+            int padIdx = 0;
+            for (int pi = 0; pi < paddingVals.length; pi++) {
+                if (paddingVals[pi] == o.iconPadding) {
+                    padIdx = pi;
+                    break;
+                }
+            }
+            spIconPadding.setSelection(padIdx);
+            swRemoveLauncher.setChecked(o.removeLauncherIcon);
+            swSingleProcess.setChecked(o.singleProcess);
+            swStripCameraMic.setChecked(o.stripCameraMic);
+            swStripWakeNfcUsb.setChecked(o.stripWakeNfcUsb);
+            swNoRelayout.setChecked(o.noRelayoutOnRotate);
+            swShowLockScreen.setChecked(o.showOnLockScreen);
+            swEnablePip.setChecked(o.enablePip);
+            swKeepScreenOn.setChecked(o.keepScreenOn);
+            swImmersive.setChecked(o.immersiveMode);
+            swClearOnExit.setChecked(o.clearCacheOnExit);
+            swForceCloseExit.setChecked(o.forceCloseOnExit);
+            swBiometricLock.setChecked(o.biometricLock);
+            lockPinEt.setText("");
+            lockPinEt.setHint(o.lockPinHash != null && !o.lockPinHash.isEmpty()
+                    ? "App Lock PIN set (enter new or 'clear')"
+                    : "App Lock PIN/Password (blank = none)");
+            swWebViewDebug.setChecked(o.webViewDebug);
+            jvmProxyEt.setText(o.jvmProxy != null ? o.jvmProxy : "");
+            buildPropsEt.setText(o.buildProps != null ? o.buildProps : "");
         };
         applyControls.accept(initOpts);
         if (updateTarget != null) {
             rangeEt.setText(String.valueOf(updateTarget.cloneNum));
             labelEt.setText(updateTarget.label);
             customPkgEt.setText(updateTarget.pkg);
-            if (updateTarget.hasSpoofSig || updateTarget.isOtherTool) swSpoofSig.setChecked(true);
+            boolean hasExplicitSigPref = prefs.contains("app:" + updateTarget.pkg + ":spoofSignature")
+                    || prefs.contains("app:" + app.pkg + ":spoofSignature");
+            if (!hasExplicitSigPref && (updateTarget.hasSpoofSig || updateTarget.isOtherTool)) {
+                swSpoofSig.setChecked(true);
+            }
         }
 
         int nextFree = updateTarget != null ? updateTarget.cloneNum : Math.max(1, app.highestCloneNum + 1);
@@ -994,13 +1371,22 @@ public class MainActivity extends Activity {
             int rotDeg = spRotateIcon.getSelectedItemPosition() * 90;
             String bText = badgeTextEt.getText().toString().trim();
             boolean drawBadge = badge || !bText.isEmpty();
-            if ((tint || drawBadge || flip || rotDeg != 0) && app.icon != null) {
-                int badgeScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
-                Bitmap bmp = Icon.paintBitmap(app.icon, previewNum, Cloner.ICON_STRENGTH, drawBadge, tint, flip, rotDeg, bText, multi, badgeScale);
+            int padPos = spIconPadding.getSelectedItemPosition();
+            int padPct = (padPos >= 0 && padPos < paddingVals.length) ? paddingVals[padPos] : 0;
+            Drawable baseIcon = app.icon;
+            if (pendingCustomIconFile != null && pendingCustomIconFile.isFile()) {
+                Bitmap cBmp = android.graphics.BitmapFactory.decodeFile(pendingCustomIconFile.getAbsolutePath());
+                if (cBmp != null) baseIcon = new android.graphics.drawable.BitmapDrawable(getResources(), cBmp);
+            }
+            if ((tint || drawBadge || flip || rotDeg != 0 || padPct > 0 || pendingCustomIconFile != null) && baseIcon != null) {
+                int bsPos = spBadgeSize.getSelectedItemPosition();
+                int badgeScale = (bsPos >= 0 && bsPos < badgeScaleVals.length)
+                        ? badgeScaleVals[bsPos] : Icon.DEFAULT_BADGE_SCALE;
+                Bitmap bmp = Icon.paintBitmap(baseIcon, previewNum, Cloner.ICON_STRENGTH, drawBadge, tint, flip, rotDeg, bText, multi, badgeScale, padPct);
                 if (bmp != null) previewIcon.setImageBitmap(bmp);
-                else previewIcon.setImageDrawable(app.icon);
+                else previewIcon.setImageDrawable(baseIcon);
             } else {
-                previewIcon.setImageDrawable(app.icon);
+                previewIcon.setImageDrawable(baseIcon);
             }
         };
 
@@ -1037,18 +1423,94 @@ public class MainActivity extends Activity {
         swBadgeIcon.setOnCheckedChangeListener((b, c) -> refreshPreview.run());
         swMultiColor.setOnCheckedChangeListener((b, c) -> refreshPreview.run());
         swFlipIcon.setOnCheckedChangeListener((b, c) -> refreshPreview.run());
+        swExposeDocs.setOnClickListener(v -> {
+            if (!swExposeDocs.isChecked()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Expose Clone Data in Files App?")
+                    .setMessage("This adds a DocumentsProvider protected by MANAGE_DOCUMENTS so the system Files app can read, create, and delete this clone's internal/external app data. Only enable for apps you need to inspect or back up.")
+                    .setPositiveButton("Enable", null)
+                    .setNegativeButton("Cancel", (d, w) -> swExposeDocs.setChecked(false))
+                    .setOnCancelListener(d -> swExposeDocs.setChecked(false))
+                    .show();
+        });
         spRotateIcon.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { refreshPreview.run(); }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        spBadgeSize.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { refreshPreview.run(); }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        spIconPadding.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { refreshPreview.run(); }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
         Button btnSuggested = view.findViewById(R.id.btnApplySuggested);
         String presetTag = suggestedPresetLabel(app.pkg);
-        btnSuggested.setText("Apply Suggested Settings (" + presetTag + ")");
+        btnSuggested.setText("Suggested (" + presetTag + ")");
         btnSuggested.setOnClickListener(v -> {
             Cloner.Options rec = buildSuggestedOptions(app.pkg);
             applyControls.accept(rec);
             refreshPreview.run();
             Toast.makeText(this, "Applied " + presetTag + " suggested settings", Toast.LENGTH_SHORT).show();
+        });
+        view.findViewById(R.id.btnPresetMinimal).setOnClickListener(v -> {
+            Cloner.Options m = new Cloner.Options();
+            m.badgeScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
+            applyControls.accept(m);
+            refreshPreview.run();
+            Toast.makeText(this, "Applied Minimal preset", Toast.LENGTH_SHORT).show();
+        });
+        view.findViewById(R.id.btnPresetPrivacy).setOnClickListener(v -> {
+            Cloner.Options pv = new Cloner.Options();
+            pv.badgeScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
+            pv.spoofSignature = true;
+            pv.spoofAndroidId = true;
+            pv.noCrashReporters = true;
+            pv.noAutostart = true;
+            pv.noBackup = true;
+            pv.excludeRecents = true;
+            pv.noCleartextTraffic = true;
+            pv.webViewOptOut = true;
+            pv.screenshotMode = "block";
+            applyControls.accept(pv);
+            refreshPreview.run();
+            Toast.makeText(this, "Applied Privacy preset", Toast.LENGTH_SHORT).show();
+        });
+        TextView secIdHdr = view.findViewById(R.id.secIdentityHeader);
+        LinearLayout secIdBody = view.findViewById(R.id.secIdentityBody);
+        TextView secBhHdr = view.findViewById(R.id.secBehaviorHeader);
+        LinearLayout secBhBody = view.findViewById(R.id.secBehaviorBody);
+        secIdHdr.setOnClickListener(v -> {
+            boolean show = secIdBody.getVisibility() != View.VISIBLE;
+            secIdBody.setVisibility(show ? View.VISIBLE : View.GONE);
+            secIdHdr.setText((show ? "\u25be  " : "\u25b8  ") + "Identity & Packaging");
+        });
+        secBhHdr.setOnClickListener(v -> {
+            boolean show = secBhBody.getVisibility() != View.VISIBLE;
+            secBhBody.setVisibility(show ? View.VISIBLE : View.GONE);
+            secBhHdr.setText((show ? "\u25be  " : "\u25b8  ") + "Behavior, Privacy & Display");
+        });
+        EditText optFilterEt = view.findViewById(R.id.dlgOptionFilter);
+        optFilterEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                String q = s == null ? "" : s.toString().trim().toLowerCase(Locale.US);
+                int idHits = filterSectionRows(secIdBody, q);
+                int bhHits = filterSectionRows(secBhBody, q);
+                if (!q.isEmpty()) {
+                    secIdBody.setVisibility(idHits > 0 ? View.VISIBLE : View.GONE);
+                    secIdHdr.setText((idHits > 0 ? "\u25be  " : "\u25b8  ") + "Identity & Packaging" + (idHits > 0 ? " (" + idHits + ")" : ""));
+                    secBhBody.setVisibility(bhHits > 0 ? View.VISIBLE : View.GONE);
+                    secBhHdr.setText((bhHits > 0 ? "\u25be  " : "\u25b8  ") + "Behavior, Privacy & Display" + (bhHits > 0 ? " (" + bhHits + ")" : ""));
+                } else {
+                    secIdBody.setVisibility(View.VISIBLE);
+                    secIdHdr.setText("\u25be  Identity & Packaging");
+                    secBhBody.setVisibility(View.VISIBLE);
+                    secBhHdr.setText("\u25be  Behavior, Privacy & Display");
+                }
+            }
         });
         view.findViewById(R.id.btnResetAppDefaults).setOnClickListener(v -> {
             resetAppOptions(app.pkg);
@@ -1072,6 +1534,22 @@ public class MainActivity extends Activity {
                         : "Clone & Install", null)
                 .create();
 
+        pendingCustomIconRefresh = refreshPreview;
+        btnPickCustomIcon.setOnClickListener(v -> {
+            if (pendingCustomIconFile != null) {
+                cleanupTempPickedSeed(pendingCustomIconFile);
+                pendingCustomIconFile = null;
+                btnPickCustomIcon.setText("Custom Icon Image: Default");
+                refreshPreview.run();
+                Toast.makeText(this, "Cleared custom icon", Toast.LENGTH_SHORT).show();
+            } else {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("image/*");
+                startActivityForResult(i, REQ_PICK_CUSTOM_ICON);
+            }
+        });
+
         dlg.setOnDismissListener(d -> {
             if (pendingSeedDataBtn == btnPickSeedData) {
                 pendingSeedDataBtn = null;
@@ -1080,14 +1558,28 @@ public class MainActivity extends Activity {
                 cleanupTempPickedSeed(pendingSeedDataFile);
                 pendingSeedDataFile = null;
             }
+            if (pendingCustomIconBtn == btnPickCustomIcon) {
+                pendingCustomIconBtn = null;
+                pendingCustomIconRefresh = null;
+            }
+            if (pendingCustomIconFile != null) {
+                cleanupTempPickedSeed(pendingCustomIconFile);
+                pendingCustomIconFile = null;
+            }
         });
 
         dlg.setOnShowListener(d -> {
+            Button posBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+            Runnable syncPosLabel = () -> posBtn.setText(swExportOnly.isChecked()
+                    ? (updateTarget != null ? "Build & Export" : "Clone & Export")
+                    : (updateTarget != null ? (updateTarget.isOtherTool ? "Build & Upgrade" : "Upgrade & Install") : "Clone & Install"));
+            syncPosLabel.run();
+            swExportOnly.setOnCheckedChangeListener((b, c) -> syncPosLabel.run());
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
                 File f = externalApk != null ? externalApk : new File(app.sourceDir);
                 showDoctorDialog(app.label, f, externalApk != null ? null : app.splitDirs);
             });
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            posBtn.setOnClickListener(v -> {
                 String customPkg = customPkgEt.getText().toString().trim();
                 if (!customPkg.isEmpty() && !isValidPackage(customPkg)) {
                     Toast.makeText(this, "Invalid custom package ID: " + customPkg, Toast.LENGTH_LONG).show();
@@ -1101,19 +1593,27 @@ public class MainActivity extends Activity {
                 opts.sameLength = swSameLength.isChecked();
                 opts.tintIcon = swTintIcon.isChecked();
                 opts.badgeIcon = swBadgeIcon.isChecked();
-                opts.badgeScale = prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
+                int bsSel = spBadgeSize.getSelectedItemPosition();
+                opts.badgeScale = (bsSel >= 0 && bsSel < badgeScaleVals.length)
+                        ? badgeScaleVals[bsSel] : prefs.getInt("badgeScale", Icon.DEFAULT_BADGE_SCALE);
                 opts.multiColor = swMultiColor.isChecked();
                 opts.flipIcon = swFlipIcon.isChecked();
                 opts.rotateIcon = spRotateIcon.getSelectedItemPosition() * 90;
                 opts.badgeText = badgeTextEt.getText().toString().trim();
                 opts.customVersionName = versionNameEt.getText().toString().trim();
+                opts.customVersionCode = versionCodeEt.getText().toString().trim();
                 if (!customPkg.isEmpty()) opts.overridePackage = customPkg;
                 opts.patchDex = swPatchDex.isChecked();
                 opts.renameClasses = swRenameClasses.isChecked();
                 opts.spoofSignature = swSpoofSig.isChecked();
-                opts.keepDeviceAbiOnly = swKeepDeviceAbi.isChecked();
+                int abiSel = spKeepAbi.getSelectedItemPosition();
+                opts.keepDeviceAbiOnly = (abiSel == 1) || (abiSel == 0 && swKeepDeviceAbi.isChecked());
+                opts.keepAbi = (abiSel >= 2 && abiSel < abiVals.length) ? abiVals[abiSel] : null;
                 opts.compressNativeLibs = swCompressNative.isChecked();
                 opts.stripSharedUid = swStripUid.isChecked();
+                int instLocSel = spInstallLocation.getSelectedItemPosition();
+                opts.installLocation = instLocSel == 1 ? 0 : (instLocSel == 2 ? 2 : -1);
+                opts.largeHeap = swLargeHeap.isChecked();
                 int sdkSel = spMinSdk.getSelectedItemPosition();
                 opts.minTargetSdk = sdkSel == 1 ? 31 : (sdkSel == 2 ? 34 : 0);
                 opts.standalone = swStandalone.isChecked();
@@ -1132,6 +1632,51 @@ public class MainActivity extends Activity {
                 opts.customModel = customModelEt.getText().toString().trim();
                 int rotSel = spRotation.getSelectedItemPosition();
                 opts.rotationLock = rotSel == 1 ? "portrait" : (rotSel == 2 ? "landscape" : null);
+                int rtlSel = spSupportsRtl.getSelectedItemPosition();
+                opts.supportsRtl = rtlSel == 1 ? "true" : (rtlSel == 2 ? "false" : null);
+                opts.maxAspect = swMaxAspect.isChecked();
+                opts.resizeableActivity = swResizeable.isChecked();
+                opts.disableHardwareAccel = swDisableHwAccel.isChecked();
+                opts.stripInternet = swStripInternet.isChecked();
+                opts.stripNotifications = swStripNotif.isChecked();
+                opts.noCleartextTraffic = swNoCleartext.isChecked();
+                opts.trustUserCa = swTrustUserCa.isChecked();
+                opts.exposeDocumentsProvider = swExposeDocs.isChecked();
+                opts.webViewOptOut = swWebViewOptOut.isChecked();
+                int padSel = spIconPadding.getSelectedItemPosition();
+                opts.iconPadding = (padSel >= 0 && padSel < paddingVals.length) ? paddingVals[padSel] : 0;
+                opts.removeLauncherIcon = swRemoveLauncher.isChecked();
+                opts.singleProcess = swSingleProcess.isChecked();
+                opts.stripCameraMic = swStripCameraMic.isChecked();
+                opts.stripWakeNfcUsb = swStripWakeNfcUsb.isChecked();
+                opts.noRelayoutOnRotate = swNoRelayout.isChecked();
+                opts.showOnLockScreen = swShowLockScreen.isChecked();
+                opts.enablePip = swEnablePip.isChecked();
+                opts.keepScreenOn = swKeepScreenOn.isChecked();
+                opts.immersiveMode = swImmersive.isChecked();
+                opts.clearCacheOnExit = swClearOnExit.isChecked();
+                opts.forceCloseOnExit = swForceCloseExit.isChecked();
+                opts.biometricLock = swBiometricLock.isChecked();
+                String rawPin = lockPinEt.getText() != null ? lockPinEt.getText().toString().trim() : "";
+                if ("clear".equalsIgnoreCase(rawPin)) {
+                    opts.lockPinHash = null;
+                } else if (!rawPin.isEmpty()) {
+                    try {
+                        opts.lockPinHash = makeSaltedPinHash(rawPin);
+                    } catch (Throwable pt) {
+                        Toast.makeText(this, "Failed to hash PIN: " + pt.getMessage(), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                } else {
+                    opts.lockPinHash = initOpts.lockPinHash;
+                }
+                opts.customIconFile = pendingCustomIconFile;
+                pendingCustomIconFile = null;
+                pendingCustomIconBtn = null;
+                pendingCustomIconRefresh = null;
+                opts.webViewDebug = swWebViewDebug.isChecked();
+                opts.jvmProxy = jvmProxyEt.getText().toString().trim();
+                opts.buildProps = buildPropsEt.getText().toString().trim();
                 opts.customLabel = customLbl;
                 opts.seedDataFile = pendingSeedDataFile;
                 pendingSeedDataFile = null;
@@ -1188,17 +1733,55 @@ public class MainActivity extends Activity {
 
     private void runCloneTasks(List<AppRow> apps, List<Integer> explicitNums, Cloner.Options template,
                                 File externalApk, String rangeText, boolean exportOnly) {
+        int totalTasks = 0;
+        for (AppRow a : apps) {
+            int nf = Math.max(1, a.highestCloneNum + 1);
+            totalTasks += (explicitNums != null ? explicitNums : parseNumbers(rangeText, nf, a.copies)).size();
+        }
+        final int finalTotal = Math.max(1, totalTasks);
+        final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        View pView = getLayoutInflater().inflate(R.layout.dialog_progress, null);
+        TextView progStatus = pView.findViewById(R.id.progStatus);
+        TextView progStage = pView.findViewById(R.id.progStage);
+        ProgressBar progBar = pView.findViewById(R.id.progBatchBar);
+        TextView progLabel = pView.findViewById(R.id.progBatchLabel);
+        progBar.setMax(finalTotal);
+        progBar.setProgress(0);
+        progLabel.setText("0 / " + finalTotal);
+
         AlertDialog progress = new AlertDialog.Builder(this)
                 .setTitle(exportOnly ? "Building APK" : "Cloning")
-                .setMessage("Starting...")
+                .setView(pView)
                 .setCancelable(false)
+                .setNegativeButton("Cancel after current", null)
                 .create();
+        progress.setOnShowListener(d -> {
+            Button cancelBtn = progress.getButton(AlertDialog.BUTTON_NEGATIVE);
+            cancelBtn.setOnClickListener(v -> {
+                cancelFlag.set(true);
+                cancelBtn.setEnabled(false);
+                cancelBtn.setText("Canceling...");
+            });
+        });
         progress.show();
+
+        final Handler stageHandler = new Handler(Looper.getMainLooper());
+        final AtomicBoolean active = new AtomicBoolean(true);
+        final Runnable stagePoller = new Runnable() {
+            @Override
+            public void run() {
+                if (!active.get() || !uiAlive() || !progress.isShowing()) return;
+                progStage.setText("Stage: " + Cloner.Result.stage);
+                stageHandler.postDelayed(this, 350);
+            }
+        };
+        stageHandler.postDelayed(stagePoller, 350);
 
         worker.execute(() -> {
             File stageRoot = new File(getCacheDir(), "clones");
             stageRoot.mkdirs();
             int ok = 0;
+            int done = 0;
             StringBuilder errors = new StringBuilder();
             File exportedFile = null;
             String exportedPkg = null;
@@ -1207,6 +1790,7 @@ public class MainActivity extends Activity {
             File replaceExportFile = null;
             boolean replaceHasSeed = false;
 
+            outer:
             for (AppRow app : apps) {
                 int nextFree = Math.max(1, app.highestCloneNum + 1);
                 List<Integer> nums = explicitNums != null
@@ -1214,6 +1798,16 @@ public class MainActivity extends Activity {
                         : parseNumbers(rangeText, nextFree, app.copies);
 
                 for (int num : nums) {
+                    if (cancelFlag.get()) break outer;
+                    final int curDone = done;
+                    runOnUiThread(() -> {
+                        if (uiAlive() && progress.isShowing()) {
+                            progStatus.setText(app.label + " #" + num);
+                            progStage.setText("Stage: " + Cloner.Result.stage);
+                            progBar.setProgress(curDone);
+                            progLabel.setText(curDone + " / " + finalTotal);
+                        }
+                    });
                     try {
                         Cloner.Options baseOpts = template != null ? template : loadAppOptions(app.pkg, null);
                         Cloner.Options opts = copyOptions(baseOpts);
@@ -1223,12 +1817,6 @@ public class MainActivity extends Activity {
                         } else if (nums.size() > 1) {
                             opts.customLabel = opts.customLabel + " " + num;
                         }
-
-                        runOnUiThread(() -> {
-                            if (uiAlive() && progress.isShowing()) {
-                                progress.setMessage(app.label + " #" + num + "\nStage: " + Cloner.Result.stage);
-                            }
-                        });
 
                         File srcBase = externalApk != null ? externalApk : new File(app.sourceDir);
                         File batchDir = new File(stageRoot, app.pkg + "_" + num + "_" + System.currentTimeMillis());
@@ -1307,14 +1895,29 @@ public class MainActivity extends Activity {
                     } catch (Throwable t) {
                         errors.append(app.label).append(" #").append(num).append(" (")
                                 .append(Cloner.Result.stage).append("): ").append(t.getMessage()).append('\n');
+                    } finally {
+                        done++;
+                        final int dNow = done;
+                        runOnUiThread(() -> {
+                            if (uiAlive() && progress.isShowing()) {
+                                progBar.setProgress(dNow);
+                                progLabel.setText(dNow + " / " + finalTotal);
+                            }
+                        });
                     }
                 }
             }
 
+            active.set(false);
+            stageHandler.removeCallbacks(stagePoller);
             if (template != null && template.seedDataFile != null) {
                 cleanupTempPickedSeed(template.seedDataFile);
             }
+            if (template != null && template.customIconFile != null) {
+                cleanupTempPickedSeed(template.customIconFile);
+            }
             final int okCount = ok;
+            final boolean wasCanceled = cancelFlag.get();
             final String errText = errors.toString().trim();
             final File finalExportFile = exportedFile;
             final String finalExportPkg = exportedPkg;
@@ -1327,10 +1930,19 @@ public class MainActivity extends Activity {
                 if (!uiAlive()) return;
                 if (!errText.isEmpty()) {
                     new AlertDialog.Builder(this)
-                            .setTitle("Clone Finished (" + okCount + " ok)")
+                            .setTitle("Clone Finished (" + okCount + " ok" + (wasCanceled ? ", canceled" : "") + ")")
                             .setMessage(errText)
+                            .setNeutralButton("Copy Log", (d, w) -> {
+                                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                                if (cm != null) {
+                                    cm.setPrimaryClip(ClipData.newPlainText("openappcc error", errText));
+                                    Toast.makeText(this, "Error log copied", Toast.LENGTH_SHORT).show();
+                                }
+                            })
                             .setPositiveButton("OK", null)
                             .show();
+                } else if (wasCanceled) {
+                    Toast.makeText(this, "Canceled after " + okCount + " clone(s)", Toast.LENGTH_SHORT).show();
                 } else if (exportOnly && finalExportFile != null) {
                     launchExportPicker(finalExportFile, finalExportPkg);
                 } else if (finalReplaceFiles != null && finalReplacePkg != null) {
@@ -1391,9 +2003,43 @@ public class MainActivity extends Activity {
         o.excludeRecents = src.excludeRecents;
         o.debuggable = src.debuggable;
         o.noBackup = src.noBackup;
+        o.customVersionCode = src.customVersionCode;
+        o.largeHeap = src.largeHeap;
+        o.supportsRtl = src.supportsRtl;
+        o.maxAspect = src.maxAspect;
+        o.resizeableActivity = src.resizeableActivity;
+        o.disableHardwareAccel = src.disableHardwareAccel;
+        o.installLocation = src.installLocation;
+        o.stripInternet = src.stripInternet;
+        o.stripNotifications = src.stripNotifications;
+        o.noCleartextTraffic = src.noCleartextTraffic;
+        o.webViewOptOut = src.webViewOptOut;
+        o.iconPadding = src.iconPadding;
+        o.removeLauncherIcon = src.removeLauncherIcon;
+        o.stripCameraMic = src.stripCameraMic;
+        o.stripWakeNfcUsb = src.stripWakeNfcUsb;
+        o.noRelayoutOnRotate = src.noRelayoutOnRotate;
+        o.showOnLockScreen = src.showOnLockScreen;
+        o.enablePip = src.enablePip;
+        o.singleProcess = src.singleProcess;
+        o.keepScreenOn = src.keepScreenOn;
+        o.immersiveMode = src.immersiveMode;
+        o.clearCacheOnExit = src.clearCacheOnExit;
+        o.forceCloseOnExit = src.forceCloseOnExit;
+        o.lockPinHash = src.lockPinHash;
+        o.biometricLock = src.biometricLock;
+        o.exposeDocumentsProvider = src.exposeDocumentsProvider;
+        o.trustUserCa = src.trustUserCa;
+        o.customIconFile = src.customIconFile;
+        o.webViewDebug = src.webViewDebug;
+        o.jvmProxy = src.jvmProxy;
+        o.buildProps = src.buildProps;
         o.isSplit = src.isSplit;
         o.overridePackage = src.overridePackage;
         o.seedDataFile = src.seedDataFile;
+        o.hookDex = src.hookDex;
+        o.managerCertSha256 = src.managerCertSha256;
+        if (src.iconRoles != null) o.iconRoles = new java.util.LinkedHashMap<>(src.iconRoles);
         return o;
     }
 
@@ -1430,6 +2076,11 @@ public class MainActivity extends Activity {
                     }
                 }
                 Intent cb = new Intent(this, InstallReceiver.class).setAction(InstallReceiver.ACTION);
+                if (prefs.getBoolean("autoDeleteApk", false)) {
+                    String[] delPaths = new String[files.size()];
+                    for (int i = 0; i < files.size(); i++) delPaths[i] = files.get(i).getAbsolutePath();
+                    cb.putExtra(InstallReceiver.EXTRA_AUTO_DELETE_PATHS, delPaths);
+                }
                 PendingIntent pending = PendingIntent.getBroadcast(
                         this, id, cb, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                 pendingRefreshOnResume = true;
@@ -1792,6 +2443,22 @@ public class MainActivity extends Activity {
         });
     }
 
+    private AlertDialog showBusyDialog(String title, String message) {
+        View pView = getLayoutInflater().inflate(R.layout.dialog_progress, null);
+        TextView statusTv = pView.findViewById(R.id.progStatus);
+        TextView stageTv = pView.findViewById(R.id.progStage);
+        pView.findViewById(R.id.progBatchBar).setVisibility(View.GONE);
+        pView.findViewById(R.id.progBatchLabel).setVisibility(View.GONE);
+        statusTv.setText(title);
+        stageTv.setText(message);
+        AlertDialog busy = new AlertDialog.Builder(this)
+                .setView(pView)
+                .setCancelable(false)
+                .create();
+        if (uiAlive()) busy.show();
+        return busy;
+    }
+
     private void exportCreatedApk(CreatedApkRow r) {
         if (r == null || r.apkFiles.isEmpty()) return;
         if (r.apkFiles.size() == 1) {
@@ -1864,15 +2531,97 @@ public class MainActivity extends Activity {
                 TextView tv = new TextView(this);
                 int p = dp(16);
                 tv.setPadding(p, p, p, p);
-                tv.setText(report);
+                android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder(report);
+                int pos = 0;
+                for (String ln : report.split("\n", -1)) {
+                    int end = pos + ln.length();
+                    Integer tintColor = null;
+                    if (ln.contains("[BLOCKER]")) tintColor = getColor(R.color.danger_fg);
+                    else if (ln.contains("[WARN]")) tintColor = getColor(R.color.warn_fg);
+                    else if (ln.contains("[INFO]")) tintColor = getColor(R.color.accent_dark);
+                    if (tintColor != null && end > pos) {
+                        ssb.setSpan(new android.text.style.ForegroundColorSpan(tintColor),
+                                pos, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                    pos = end + 1;
+                }
+                tv.setText(ssb);
                 tv.setTextSize(12f);
                 tv.setTypeface(Typeface.MONOSPACE);
+                tv.setTextIsSelectable(true);
                 tv.setTextColor(getColor(R.color.text_primary));
                 ScrollView sv = new ScrollView(this);
                 sv.addView(tv);
                 new AlertDialog.Builder(this)
                         .setTitle("Doctor: " + title)
                         .setView(sv)
+                        .setNegativeButton("Copy", (d, w) -> {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(ClipData.newPlainText("APK Doctor", report));
+                                Toast.makeText(this, "Doctor report copied", Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                        .setNeutralButton("Share", (d, w) -> {
+                            Intent s = new Intent(Intent.ACTION_SEND)
+                                    .setType("text/plain")
+                                    .putExtra(Intent.EXTRA_SUBJECT, "APK Doctor: " + title)
+                                    .putExtra(Intent.EXTRA_TEXT, report);
+                            startActivity(Intent.createChooser(s, "Share Doctor report"));
+                        })
+                        .setPositiveButton("Close", null)
+                        .show();
+            });
+        });
+    }
+
+    private void showCloneCrashLog(CloneRow cr) {
+        worker.execute(() -> {
+            String text;
+            try {
+                Uri uri = Uri.parse("content://" + cr.pkg + ".openappcc.bootstrap/crash");
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IllegalStateException("No crash log available");
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = in.read(buf)) > 0) baos.write(buf, 0, r);
+                    text = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+                    if (text.isEmpty()) text = "Crash log is empty.";
+                }
+            } catch (Throwable t) {
+                text = "No crash log available for " + cr.label + ".\n(" + t.getMessage() + ")";
+            }
+            final String logText = text;
+            runOnUiThread(() -> {
+                if (!uiAlive()) return;
+                TextView tv = new TextView(this);
+                int p = dp(16);
+                tv.setPadding(p, p, p, p);
+                tv.setText(logText);
+                tv.setTextSize(11f);
+                tv.setTypeface(Typeface.MONOSPACE);
+                tv.setTextIsSelectable(true);
+                tv.setTextColor(getColor(R.color.text_primary));
+                ScrollView sv = new ScrollView(this);
+                sv.addView(tv);
+                new AlertDialog.Builder(this)
+                        .setTitle("Crash Log: " + cr.label)
+                        .setView(sv)
+                        .setNegativeButton("Copy", (d, w) -> {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(ClipData.newPlainText("Crash Log", logText));
+                                Toast.makeText(this, "Crash log copied", Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                        .setNeutralButton("Share", (d, w) -> {
+                            Intent s = new Intent(Intent.ACTION_SEND)
+                                    .setType("text/plain")
+                                    .putExtra(Intent.EXTRA_SUBJECT, "Crash Log: " + cr.label)
+                                    .putExtra(Intent.EXTRA_TEXT, logText);
+                            startActivity(Intent.createChooser(s, "Share crash log"));
+                        })
                         .setPositiveButton("Close", null)
                         .show();
             });
@@ -1889,6 +2638,84 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_EXPORT_PREFS && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final Uri dest = data.getData();
+            final AlertDialog busy = showBusyDialog("Exporting Settings", "Writing JSON backup...");
+            worker.execute(() -> {
+                try {
+                    org.json.JSONObject root = new org.json.JSONObject();
+                    Map<String, ?> all = prefs.getAll();
+                    for (Map.Entry<String, ?> e : all.entrySet()) {
+                        Object v = e.getValue();
+                        if (v instanceof Boolean || v instanceof Integer || v instanceof Long || v instanceof String) {
+                            org.json.JSONObject item = new org.json.JSONObject();
+                            item.put("t", v instanceof Boolean ? "b" : (v instanceof Integer ? "i" : (v instanceof Long ? "l" : "s")));
+                            item.put("v", v);
+                            root.put(e.getKey(), item);
+                        }
+                    }
+                    try (OutputStream out = getContentResolver().openOutputStream(dest)) {
+                        if (out == null) throw new IllegalStateException("Cannot open export URI");
+                        out.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    }
+                    runOnUiThread(() -> {
+                        safeDismiss(busy);
+                        Toast.makeText(this, "Exported " + root.length() + " setting(s)", Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Throwable t) {
+                    runOnUiThread(() -> {
+                        safeDismiss(busy);
+                        Toast.makeText(this, "Export settings failed: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                    });
+                }
+            });
+            return;
+        }
+        if (requestCode == REQ_IMPORT_PREFS && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final Uri src = data.getData();
+            final AlertDialog busy = showBusyDialog("Importing Settings", "Reading JSON backup...");
+            worker.execute(() -> {
+                try {
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                    try (InputStream in = getContentResolver().openInputStream(src)) {
+                        if (in == null) throw new IllegalStateException("Cannot open settings file");
+                        byte[] buf = new byte[8192];
+                        int r;
+                        while ((r = in.read(buf)) > 0) baos.write(buf, 0, r);
+                    }
+                    org.json.JSONObject root = new org.json.JSONObject(new String(baos.toByteArray(), StandardCharsets.UTF_8));
+                    SharedPreferences.Editor ed = prefs.edit();
+                    int n = 0;
+                    java.util.Iterator<String> it = root.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        org.json.JSONObject item = root.optJSONObject(k);
+                        if (item == null) continue;
+                        String t = item.optString("t", "");
+                        if ("b".equals(t)) { ed.putBoolean(k, item.getBoolean("v")); n++; }
+                        else if ("i".equals(t)) { ed.putInt(k, item.getInt("v")); n++; }
+                        else if ("l".equals(t)) { ed.putLong(k, item.getLong("v")); n++; }
+                        else if ("s".equals(t)) { ed.putString(k, item.getString("v")); n++; }
+                    }
+                    ed.apply();
+                    final int imported = n;
+                    runOnUiThread(() -> {
+                        safeDismiss(busy);
+                        if (!uiAlive()) return;
+                        setupSettings();
+                        appsAdapter.notifyDataSetChanged();
+                        Toast.makeText(this, "Imported " + imported + " setting(s)", Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Throwable t) {
+                    runOnUiThread(() -> {
+                        safeDismiss(busy);
+                        Toast.makeText(this, "Import settings failed: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                    });
+                }
+            });
+            return;
+        }
         if (requestCode == REQ_UNINSTALL) {
             pendingRefreshOnResume = true;
             scanInstalled();
@@ -1932,6 +2759,7 @@ public class MainActivity extends Activity {
             pendingExtExportTreeUri = null;
             pendingExtTreeMountPrefix = "";
             if (cr != null && treeUri != null) {
+                final AlertDialog busy = showBusyDialog("Exporting Folder Data", "Reading files from " + cr.label + "...");
                 worker.execute(() -> {
                     int[] count = {0};
                     File cachedSeed = null;
@@ -1974,6 +2802,7 @@ public class MainActivity extends Activity {
                         final File readySeed = exported > 0 ? cachedSeed : null;
                         if (readySeed == null) cachedSeed.delete();
                         runOnUiThread(() -> {
+                            safeDismiss(busy);
                             if (!uiAlive()) return;
                             if (exported > 0) {
                                 new AlertDialog.Builder(this)
@@ -1994,6 +2823,7 @@ public class MainActivity extends Activity {
                     } catch (Throwable t) {
                         if (cachedSeed != null) cachedSeed.delete();
                         runOnUiThread(() -> {
+                            safeDismiss(busy);
                             if (!uiAlive()) return;
                             new AlertDialog.Builder(this)
                                     .setTitle("Export Failed")
@@ -2011,6 +2841,7 @@ public class MainActivity extends Activity {
             final CloneRow cr = pendingDataClone;
             pendingDataClone = null;
             if (cr != null) {
+                final AlertDialog busy = showBusyDialog("Exporting Clone Data", "Archiving " + cr.label + "...");
                 worker.execute(() -> {
                     Uri srcUri = Uri.parse("content://" + cr.pkg + ".openappcc.bootstrap/export");
                     try (InputStream in = getContentResolver().openInputStream(srcUri);
@@ -2027,11 +2858,13 @@ public class MainActivity extends Activity {
                         out.flush();
                         final String sizeStr = formatBytes(written);
                         runOnUiThread(() -> {
+                            safeDismiss(busy);
                             if (!uiAlive()) return;
                             Toast.makeText(this, "Exported " + sizeStr + " for " + cr.label, Toast.LENGTH_LONG).show();
                         });
                     } catch (Throwable t) {
                         runOnUiThread(() -> {
+                            safeDismiss(busy);
                             if (!uiAlive()) return;
                             new AlertDialog.Builder(this)
                                     .setTitle("Export Failed")
@@ -2049,6 +2882,7 @@ public class MainActivity extends Activity {
             final CloneRow cr = pendingDataClone;
             pendingDataClone = null;
             if (cr != null) {
+                final AlertDialog busy = showBusyDialog("Importing Clone Data", "Restoring archive into " + cr.label + "...");
                 worker.execute(() -> {
                     File tmpSrc = new File(getCacheDir(), "import_src_" + System.currentTimeMillis() + ".zip");
                     File tmpNorm = new File(getCacheDir(), "import_norm_" + System.currentTimeMillis() + ".zip");
@@ -2073,6 +2907,7 @@ public class MainActivity extends Activity {
                         }
                         final int entryCount = count;
                         runOnUiThread(() -> {
+                            safeDismiss(busy);
                             if (!uiAlive()) return;
                             Toast.makeText(this,
                                     "Imported " + entryCount + " item(s) into " + cr.label + ". Restarting clone.",
@@ -2080,6 +2915,7 @@ public class MainActivity extends Activity {
                         });
                     } catch (Throwable t) {
                         runOnUiThread(() -> {
+                            safeDismiss(busy);
                             if (!uiAlive()) return;
                             new AlertDialog.Builder(this)
                                     .setTitle("Import Failed")
@@ -2093,6 +2929,41 @@ public class MainActivity extends Activity {
                     }
                 });
             }
+            return;
+        }
+        if (requestCode == REQ_PICK_CUSTOM_ICON && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final Uri src = data.getData();
+            worker.execute(() -> {
+                File tmp = new File(getCacheDir(), "picked_icon_" + System.currentTimeMillis() + ".png");
+                try {
+                    try (InputStream in = getContentResolver().openInputStream(src);
+                         FileOutputStream fos = new FileOutputStream(tmp)) {
+                        if (in == null) throw new IllegalStateException("Cannot open selected image");
+                        byte[] buf = new byte[65536];
+                        int r;
+                        while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
+                    }
+                    if (android.graphics.BitmapFactory.decodeFile(tmp.getAbsolutePath()) == null) {
+                        throw new IllegalArgumentException("File is not a decodable image");
+                    }
+                    if (pendingCustomIconFile != null) cleanupTempPickedSeed(pendingCustomIconFile);
+                    pendingCustomIconFile = tmp;
+                    runOnUiThread(() -> {
+                        if (!uiAlive()) return;
+                        if (pendingCustomIconBtn != null) {
+                            pendingCustomIconBtn.setText("Custom Icon Image: Selected (tap to clear)");
+                        }
+                        if (pendingCustomIconRefresh != null) pendingCustomIconRefresh.run();
+                        Toast.makeText(this, "Custom icon ready", Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Throwable t) {
+                    tmp.delete();
+                    runOnUiThread(() -> {
+                        if (!uiAlive()) return;
+                        Toast.makeText(this, "Invalid icon image: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                    });
+                }
+            });
             return;
         }
         if (requestCode == REQ_PICK_SEED_DATA && resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -2137,6 +3008,7 @@ public class MainActivity extends Activity {
             final File srcFile = pendingExportApk;
             pendingExportApk = null;
             if (srcFile != null && srcFile.exists()) {
+                final AlertDialog busy = showBusyDialog("Exporting APK", "Saving " + srcFile.getName() + "...");
                 worker.execute(() -> {
                     try (FileInputStream in = new FileInputStream(srcFile);
                          OutputStream out = getContentResolver().openOutputStream(dest)) {
@@ -2145,11 +3017,28 @@ public class MainActivity extends Activity {
                         int r;
                         while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
                         out.flush();
-                        runOnUiThread(() -> Toast.makeText(this, "Exported APK successfully", Toast.LENGTH_LONG).show());
+                        runOnUiThread(() -> {
+                            safeDismiss(busy);
+                            Toast.makeText(this, "Exported APK successfully", Toast.LENGTH_LONG).show();
+                        });
                     } catch (Throwable t) {
-                        runOnUiThread(() -> Toast.makeText(this, "Export failed: " + t.getMessage(), Toast.LENGTH_LONG).show());
+                        runOnUiThread(() -> {
+                            safeDismiss(busy);
+                            Toast.makeText(this, "Export failed: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                        });
                     }
                 });
+            }
+            return;
+        }
+        if ((requestCode == REQ_PICK_APK || requestCode == REQ_PICK_UPDATE_APK)
+                && (resultCode != RESULT_OK || data == null || data.getData() == null)) {
+            if (requestCode == REQ_PICK_UPDATE_APK) {
+                pendingUpdateClone = null;
+                if (pendingPreloadedSeedFile != null) {
+                    cleanupTempPickedSeed(pendingPreloadedSeedFile);
+                    pendingPreloadedSeedFile = null;
+                }
             }
             return;
         }
@@ -2158,6 +3047,7 @@ public class MainActivity extends Activity {
             final CloneRow updateTarget = requestCode == REQ_PICK_UPDATE_APK ? pendingUpdateClone : null;
             pendingUpdateClone = null;
             Uri uri = data.getData();
+            final AlertDialog busy = showBusyDialog("Reading Package", "Copying and inspecting APK/XAPK...");
             worker.execute(() -> {
                 try {
                     long stamp = System.currentTimeMillis();
@@ -2204,11 +3094,17 @@ public class MainActivity extends Activity {
                     final File seed = pendingPreloadedSeedFile;
                     pendingPreloadedSeedFile = null;
                     runOnUiThread(() -> {
+                        safeDismiss(busy);
                         if (!uiAlive()) return;
                         openCloneStudio(extRow, singleExternal, updateTarget, seed);
                     });
                 } catch (Throwable t) {
+                    if (pendingPreloadedSeedFile != null) {
+                        cleanupTempPickedSeed(pendingPreloadedSeedFile);
+                        pendingPreloadedSeedFile = null;
+                    }
                     runOnUiThread(() -> {
+                        safeDismiss(busy);
                         if (!uiAlive()) return;
                         Toast.makeText(this, "Cannot read APK/XAPK: " + t.getMessage(), Toast.LENGTH_LONG).show();
                     });
@@ -2363,8 +3259,7 @@ public class MainActivity extends Activity {
                 createdApks.addAll(scanned);
                 tabApks.setText(createdApks.isEmpty() ? getString(R.string.tab_apks) : "APKs (" + createdApks.size() + ")");
                 apksSummaryView.setText(createdApks.size() + " created APK(s) • " + formatBytes(finalBytes));
-                apksEmptyView.setVisibility(createdApks.isEmpty() ? View.VISIBLE : View.GONE);
-                if (apksAdapter != null) apksAdapter.notifyDataSetChanged();
+                applyApksFilter();
             });
         });
     }
@@ -2450,6 +3345,47 @@ public class MainActivity extends Activity {
         return count;
     }
 
+    private static int filterSectionRows(LinearLayout container, String query) {
+        int hits = 0;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (query.isEmpty()) {
+                child.setVisibility(View.VISIBLE);
+                hits++;
+            } else {
+                String txt = collectViewText(child).toLowerCase(Locale.US);
+                boolean match = txt.contains(query);
+                child.setVisibility(match ? View.VISIBLE : View.GONE);
+                if (match) hits++;
+            }
+        }
+        return hits;
+    }
+
+    private static String collectViewText(View v) {
+        if (v instanceof TextView) {
+            TextView tv = (TextView) v;
+            CharSequence t = tv.getText();
+            CharSequence h = tv.getHint();
+            return (t != null ? t.toString() : "") + " " + (h != null ? h.toString() : "");
+        }
+        if (v instanceof ViewGroup) {
+            StringBuilder sb = new StringBuilder();
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                sb.append(collectViewText(vg.getChildAt(i))).append(' ');
+            }
+            return sb.toString();
+        }
+        return "";
+    }
+
+    static final class AppVH {
+        ImageView icon;
+        TextView badge, label, pkg, status, minus, copies, plus;
+        CheckBox check;
+    }
+
     final class AppsAdapter extends BaseAdapter {
         @Override public int getCount() { return shownApps.size(); }
         @Override public AppRow getItem(int pos) { return shownApps.get(pos); }
@@ -2457,29 +3393,37 @@ public class MainActivity extends Activity {
 
         @Override
         public View getView(int pos, View convertView, ViewGroup parent) {
-            View row = convertView != null ? convertView : getLayoutInflater().inflate(R.layout.row_app, parent, false);
+            View row;
+            AppVH vh;
+            if (convertView == null) {
+                row = getLayoutInflater().inflate(R.layout.row_app, parent, false);
+                vh = new AppVH();
+                vh.icon = row.findViewById(R.id.icon);
+                vh.badge = row.findViewById(R.id.badge);
+                vh.label = row.findViewById(R.id.label);
+                vh.pkg = row.findViewById(R.id.pkg);
+                vh.status = row.findViewById(R.id.status);
+                vh.minus = row.findViewById(R.id.minus);
+                vh.copies = row.findViewById(R.id.copies);
+                vh.plus = row.findViewById(R.id.plus);
+                vh.check = row.findViewById(R.id.check);
+                row.setTag(vh);
+            } else {
+                row = convertView;
+                vh = (AppVH) row.getTag();
+            }
             AppRow app = getItem(pos);
 
-            ImageView icon = row.findViewById(R.id.icon);
-            TextView badge = row.findViewById(R.id.badge);
-            TextView label = row.findViewById(R.id.label);
-            TextView pkg = row.findViewById(R.id.pkg);
-            TextView status = row.findViewById(R.id.status);
-            TextView minus = row.findViewById(R.id.minus);
-            TextView copies = row.findViewById(R.id.copies);
-            TextView plus = row.findViewById(R.id.plus);
-            CheckBox check = row.findViewById(R.id.check);
-
-            icon.setImageDrawable(app.icon);
+            vh.icon.setImageDrawable(app.icon);
             if (app.existingClones > 0) {
-                badge.setVisibility(View.VISIBLE);
-                badge.setText(String.valueOf(app.existingClones));
+                vh.badge.setVisibility(View.VISIBLE);
+                vh.badge.setText(String.valueOf(app.existingClones));
             } else {
-                badge.setVisibility(View.GONE);
+                vh.badge.setVisibility(View.GONE);
             }
 
-            label.setText(app.label);
-            pkg.setText(app.pkg);
+            vh.label.setText(app.label);
+            vh.pkg.setText(app.pkg);
 
             StringBuilder st = new StringBuilder();
             if (app.versionName != null && !app.versionName.isEmpty()) st.append("v").append(app.versionName);
@@ -2496,25 +3440,28 @@ public class MainActivity extends Activity {
                 st.append("Custom");
             }
             if (st.length() == 0) st.append(app.isSystem ? "System app" : "User app");
-            status.setText(st.toString());
+            vh.status.setText(st.toString());
 
-            copies.setText(String.valueOf(app.copies));
-            minus.setOnClickListener(v -> {
+            vh.copies.setText(String.valueOf(app.copies));
+            vh.minus.setOnClickListener(v -> {
                 if (app.copies > 1) {
                     app.copies--;
-                    copies.setText(String.valueOf(app.copies));
+                    vh.copies.setText(String.valueOf(app.copies));
                 }
             });
-            plus.setOnClickListener(v -> {
+            vh.plus.setOnClickListener(v -> {
                 if (app.copies < 9) {
                     app.copies++;
-                    copies.setText(String.valueOf(app.copies));
+                    vh.copies.setText(String.valueOf(app.copies));
                 }
             });
 
-            check.setOnCheckedChangeListener(null);
-            check.setChecked(app.selected);
-            check.setOnCheckedChangeListener((btn, isChecked) -> app.selected = isChecked);
+            vh.check.setOnCheckedChangeListener(null);
+            vh.check.setChecked(app.selected);
+            vh.check.setOnCheckedChangeListener((btn, isChecked) -> {
+                app.selected = isChecked;
+                updateSelectionHint();
+            });
 
             row.setOnClickListener(v -> openCloneStudio(app, null));
             row.setOnLongClickListener(v -> {
@@ -2525,6 +3472,12 @@ public class MainActivity extends Activity {
         }
     }
 
+    static final class CloneVH {
+        ImageView icon;
+        TextView label, numPill, pkg, orig, btnOpen, btnUpdate, btnMore;
+        GradientDrawable pillBg;
+    }
+
     final class ClonesAdapter extends BaseAdapter {
         @Override public int getCount() { return shownClones.size(); }
         @Override public CloneRow getItem(int pos) { return shownClones.get(pos); }
@@ -2532,45 +3485,50 @@ public class MainActivity extends Activity {
 
         @Override
         public View getView(int pos, View convertView, ViewGroup parent) {
-            View row = convertView != null ? convertView : getLayoutInflater().inflate(R.layout.row_clone, parent, false);
+            View row;
+            CloneVH vh;
+            if (convertView == null) {
+                row = getLayoutInflater().inflate(R.layout.row_clone, parent, false);
+                vh = new CloneVH();
+                vh.icon = row.findViewById(R.id.cloneIcon);
+                vh.label = row.findViewById(R.id.cloneLabel);
+                vh.numPill = row.findViewById(R.id.cloneNumPill);
+                vh.pkg = row.findViewById(R.id.clonePkg);
+                vh.orig = row.findViewById(R.id.cloneOrigin);
+                vh.btnOpen = row.findViewById(R.id.btnOpenClone);
+                vh.btnUpdate = row.findViewById(R.id.btnUpdateClone);
+                vh.btnMore = row.findViewById(R.id.btnMoreClone);
+                vh.pillBg = new GradientDrawable();
+                vh.pillBg.setCornerRadius(dp(10));
+                vh.numPill.setBackground(vh.pillBg);
+                row.setTag(vh);
+            } else {
+                row = convertView;
+                vh = (CloneVH) row.getTag();
+            }
             CloneRow cr = getItem(pos);
 
-            ImageView icon = row.findViewById(R.id.cloneIcon);
-            TextView label = row.findViewById(R.id.cloneLabel);
-            TextView numPill = row.findViewById(R.id.cloneNumPill);
-            TextView pkg = row.findViewById(R.id.clonePkg);
-            TextView orig = row.findViewById(R.id.cloneOrigin);
+            vh.icon.setImageDrawable(cr.icon);
+            vh.label.setText(cr.label);
+            vh.numPill.setText(cr.isOtherTool ? "EXT #" + cr.cloneNum : "#" + cr.cloneNum);
+            vh.pillBg.setColor(cr.isOtherTool ? getColor(R.color.other_tool_pill) : Icon.color(cr.cloneNum));
 
-            icon.setImageDrawable(cr.icon);
-            label.setText(cr.label);
-            numPill.setText(cr.isOtherTool ? "EXT #" + cr.cloneNum : "#" + cr.cloneNum);
-            GradientDrawable pillBg = new GradientDrawable();
-            pillBg.setCornerRadius(dp(10));
-            pillBg.setColor(cr.isOtherTool ? Color.parseColor("#475569") : Icon.color(cr.cloneNum));
-            numPill.setBackground(pillBg);
-
-            pkg.setText(cr.pkg);
-            AppRow origApp = null;
-            for (AppRow a : allApps) {
-                if (a.pkg.equals(cr.origPkg)) {
-                    origApp = a;
-                    break;
-                }
-            }
+            vh.pkg.setText(cr.pkg);
+            AppRow origApp = cr.origPkg != null ? allAppsByPkg.get(cr.origPkg) : null;
             if (cr.isOtherTool) {
                 if (origApp != null && origApp.versionCode > cr.versionCode) {
-                    orig.setText("Other Tool • From: " + cr.origPkg + " • Upgrade v" + cr.versionName + " -> v" + origApp.versionName);
+                    vh.orig.setText("Other Tool • From: " + cr.origPkg + " • Upgrade v" + cr.versionName + " -> v" + origApp.versionName);
                 } else {
-                    orig.setText("Other Tool • From: " + cr.origPkg
+                    vh.orig.setText("Other Tool • From: " + cr.origPkg
                             + (cr.versionName != null && !cr.versionName.isEmpty() ? " (v" + cr.versionName + ")" : ""));
                 }
             } else if (origApp != null && origApp.versionCode > cr.versionCode) {
-                orig.setText("From: " + cr.origPkg + " • Update v" + cr.versionName + " -> v" + origApp.versionName);
+                vh.orig.setText("From: " + cr.origPkg + " • Update v" + cr.versionName + " -> v" + origApp.versionName);
             } else {
-                orig.setText("From: " + cr.origPkg + (cr.versionName != null && !cr.versionName.isEmpty() ? " (v" + cr.versionName + ")" : ""));
+                vh.orig.setText("From: " + cr.origPkg + (cr.versionName != null && !cr.versionName.isEmpty() ? " (v" + cr.versionName + ")" : ""));
             }
 
-            row.findViewById(R.id.btnOpenClone).setOnClickListener(v -> {
+            vh.btnOpen.setOnClickListener(v -> {
                 Intent launch = getPackageManager().getLaunchIntentForPackage(cr.pkg);
                 if (launch != null) {
                     startActivity(launch);
@@ -2579,11 +3537,8 @@ public class MainActivity extends Activity {
                 }
             });
             final AppRow matchedOrig = origApp;
-            TextView btnUpdate = row.findViewById(R.id.btnUpdateClone);
-            TextView btnData = row.findViewById(R.id.btnDataClone);
-            btnUpdate.setText("Upgrade");
-            btnData.setText(cr.isOtherTool ? "Migrate" : "Data");
-            btnUpdate.setOnClickListener(v -> {
+            vh.btnUpdate.setText("Upgrade");
+            vh.btnUpdate.setOnClickListener(v -> {
                 if (cr.isOtherTool) {
                     startUpgradeForOtherTool(cr, null);
                 } else if (matchedOrig != null) {
@@ -2615,45 +3570,77 @@ public class MainActivity extends Activity {
                             .show();
                 }
             });
-            btnData.setOnClickListener(v -> {
-                if (cr.isOtherTool) {
-                    showOtherToolMigrateDialog(cr);
-                } else {
-                    showDataDialog(cr);
-                }
+            vh.btnMore.setOnClickListener(v -> {
+                PopupMenu menu = new PopupMenu(MainActivity.this, v);
+                menu.getMenu().add(0, 1, 0, cr.isOtherTool ? "Migrate Data" : "Data (Export / Import)");
+                if (!cr.isOtherTool) menu.getMenu().add(0, 2, 1, "Crash Log");
+                menu.getMenu().add(0, 3, 2, "APK Doctor");
+                menu.getMenu().add(0, 4, 3, "Uninstall");
+                menu.setOnMenuItemClickListener(item -> {
+                    int id = item.getItemId();
+                    if (id == 1) {
+                        if (cr.isOtherTool) showOtherToolMigrateDialog(cr);
+                        else showDataDialog(cr);
+                    } else if (id == 2) {
+                        showCloneCrashLog(cr);
+                    } else if (id == 3) {
+                        showDoctorDialog(cr.label, new File(cr.sourceDir), cr.splitDirs);
+                    } else if (id == 4) {
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Uninstall " + cr.label + "?")
+                                .setMessage("Uninstall " + cr.pkg + " from this device?")
+                                .setPositiveButton("Uninstall", (d, w) ->
+                                        startActivityForResult(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + cr.pkg)), REQ_UNINSTALL))
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    }
+                    return true;
+                });
+                menu.show();
             });
-            row.findViewById(R.id.btnDoctorClone).setOnClickListener(v ->
-                    showDoctorDialog(cr.label, new File(cr.sourceDir), cr.splitDirs));
-            row.findViewById(R.id.btnUninstallClone).setOnClickListener(v ->
-                    startActivityForResult(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + cr.pkg)), REQ_UNINSTALL));
             return row;
         }
     }
 
+    static final class ApkVH {
+        ImageView icon;
+        TextView label, pill, pkg, meta, btnInstall, btnUpgrade, btnMore;
+    }
+
     final class CreatedApksAdapter extends BaseAdapter {
-        @Override public int getCount() { return createdApks.size(); }
-        @Override public CreatedApkRow getItem(int pos) { return createdApks.get(pos); }
+        @Override public int getCount() { return shownApks.size(); }
+        @Override public CreatedApkRow getItem(int pos) { return shownApks.get(pos); }
         @Override public long getItemId(int pos) { return pos; }
 
         @Override
         public View getView(int pos, View convertView, ViewGroup parent) {
-            View row = convertView != null ? convertView : getLayoutInflater().inflate(R.layout.row_apk, parent, false);
+            View row;
+            ApkVH vh;
+            if (convertView == null) {
+                row = getLayoutInflater().inflate(R.layout.row_apk, parent, false);
+                vh = new ApkVH();
+                vh.icon = row.findViewById(R.id.apkIcon);
+                vh.label = row.findViewById(R.id.apkLabel);
+                vh.pill = row.findViewById(R.id.apkSplitPill);
+                vh.pkg = row.findViewById(R.id.apkPkg);
+                vh.meta = row.findViewById(R.id.apkMeta);
+                vh.btnInstall = row.findViewById(R.id.btnInstallApk);
+                vh.btnUpgrade = row.findViewById(R.id.btnUpgradeApk);
+                vh.btnMore = row.findViewById(R.id.btnMoreApk);
+                row.setTag(vh);
+            } else {
+                row = convertView;
+                vh = (ApkVH) row.getTag();
+            }
             CreatedApkRow r = getItem(pos);
 
-            ImageView icon = row.findViewById(R.id.apkIcon);
-            TextView label = row.findViewById(R.id.apkLabel);
-            TextView pill = row.findViewById(R.id.apkSplitPill);
-            TextView pkg = row.findViewById(R.id.apkPkg);
-            TextView meta = row.findViewById(R.id.apkMeta);
-
-            icon.setImageDrawable(r.icon);
-            label.setText(r.label);
+            vh.icon.setImageDrawable(r.icon);
+            vh.label.setText(r.label);
             int nApks = r.apkFiles.size();
-            pill.setText(nApks == 1 ? "1 APK" : nApks + " APKs");
-            pkg.setText(r.pkg);
+            vh.pill.setText(nApks == 1 ? "1 APK" : nApks + " APKs");
+            vh.pkg.setText(r.pkg);
 
-            String dateStr = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-                    .format(new java.util.Date(r.modifiedMs));
+            String dateStr = fmtApkDate.format(new java.util.Date(r.modifiedMs));
             String verPart = (r.versionName != null && !r.versionName.isEmpty()) ? ("v" + r.versionName + " • ") : "";
             String instPart = "";
             if (r.installed) {
@@ -2661,16 +3648,10 @@ public class MainActivity extends Activity {
                 else if (r.versionCode < r.installedVersionCode) instPart = "Older than installed • ";
                 else instPart = "Installed • ";
             }
-            meta.setText(instPart + verPart + formatBytes(r.totalBytes) + " • " + dateStr);
+            vh.meta.setText(instPart + verPart + formatBytes(r.totalBytes) + " • " + dateStr);
 
             Runnable doUpgrade = () -> {
-                AppRow matchedOrig = null;
-                for (AppRow a : allApps) {
-                    if (a.pkg.equals(r.origPkg)) {
-                        matchedOrig = a;
-                        break;
-                    }
-                }
+                AppRow matchedOrig = r.origPkg != null ? allAppsByPkg.get(r.origPkg) : null;
                 CloneRow target = buildTargetCloneRow(r);
                 if (matchedOrig != null) {
                     openCloneStudio(matchedOrig, null, target);
@@ -2714,11 +3695,24 @@ public class MainActivity extends Activity {
             }
             final String[] finalSplits = splitPaths;
 
-            row.findViewById(R.id.btnInstallApk).setOnClickListener(v -> installOrPromptReplace(r.apkFiles, r.pkg));
-            row.findViewById(R.id.btnUpgradeApk).setOnClickListener(v -> doUpgrade.run());
-            row.findViewById(R.id.btnModifyApk).setOnClickListener(v ->
-                    openCloneStudio(buildSelfAppRow(r), null, buildTargetCloneRow(r)));
-            row.findViewById(R.id.btnDeleteApk).setOnClickListener(v -> doDelete.run());
+            vh.btnInstall.setOnClickListener(v -> installOrPromptReplace(r.apkFiles, r.pkg));
+            vh.btnUpgrade.setOnClickListener(v -> doUpgrade.run());
+            vh.btnMore.setOnClickListener(v -> {
+                PopupMenu menu = new PopupMenu(MainActivity.this, v);
+                menu.getMenu().add(0, 1, 0, nApks == 1 ? "Save / Export (.apk)" : "Save / Export (.apks)");
+                menu.getMenu().add(0, 2, 1, "Modify");
+                menu.getMenu().add(0, 3, 2, "APK Doctor");
+                menu.getMenu().add(0, 4, 3, "Delete");
+                menu.setOnMenuItemClickListener(item -> {
+                    int id = item.getItemId();
+                    if (id == 1) exportCreatedApk(r);
+                    else if (id == 2) openCloneStudio(buildSelfAppRow(r), null, buildTargetCloneRow(r));
+                    else if (id == 3) showDoctorDialog(r.label, r.baseApk, finalSplits);
+                    else if (id == 4) doDelete.run();
+                    return true;
+                });
+                menu.show();
+            });
             row.setOnClickListener(v -> {
                 String[] actions = {
                         "Install",

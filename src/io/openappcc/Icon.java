@@ -73,6 +73,12 @@ public final class Icon {
     public static Bitmap render(Bitmap src, int number, int strength, boolean badge, boolean safe,
                                 boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
                                 int badgeScale) {
+        return render(src, number, strength, badge, safe, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale, 0);
+    }
+
+    public static Bitmap render(Bitmap src, int number, int strength, boolean badge, boolean safe,
+                                boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
+                                int badgeScale, int iconPadding) {
         if (src == null) return null;
         int w = Math.max(1, src.getWidth());
         int h = Math.max(1, src.getHeight());
@@ -82,6 +88,11 @@ public final class Icon {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
 
         Matrix m = new Matrix();
+        int pad = Math.max(0, Math.min(25, iconPadding));
+        if (pad > 0) {
+            float sc = (100 - pad) / 100f;
+            m.postScale(sc, sc, w / 2f, h / 2f);
+        }
         int rot = ((rotateDeg % 360) + 360) % 360;
         if (rot != 0) m.postRotate(rot, w / 2f, h / 2f);
         if (flipX) m.postScale(-1f, 1f, w / 2f, h / 2f);
@@ -144,6 +155,12 @@ public final class Icon {
     public static Bitmap paintBitmap(Drawable drawable, int number, int strength, boolean badge,
                                      boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
                                      int badgeScale) {
+        return paintBitmap(drawable, number, strength, badge, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale, 0);
+    }
+
+    public static Bitmap paintBitmap(Drawable drawable, int number, int strength, boolean badge,
+                                     boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
+                                     int badgeScale, int iconPadding) {
         if (drawable == null) return null;
         Bitmap src;
         if (drawable instanceof BitmapDrawable && ((BitmapDrawable) drawable).getBitmap() != null) {
@@ -156,7 +173,7 @@ public final class Icon {
             drawable.setBounds(0, 0, w, h);
             drawable.draw(c);
         }
-        return render(src, number, strength, badge, false, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale);
+        return render(src, number, strength, badge, false, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale, iconPadding);
     }
 
     public static byte[] paint(byte[] image, int number, int strength, boolean badge, boolean safe) {
@@ -176,6 +193,12 @@ public final class Icon {
     public static byte[] paint(byte[] image, int number, int strength, boolean badge, boolean safe,
                                boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
                                int badgeScale) {
+        return paint(image, number, strength, badge, safe, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale, 0);
+    }
+
+    public static byte[] paint(byte[] image, int number, int strength, boolean badge, boolean safe,
+                               boolean tint, boolean flipX, int rotateDeg, String badgeText, boolean multiColor,
+                               int badgeScale, int iconPadding) {
         Bitmap src;
         try {
             src = BitmapFactory.decodeByteArray(image, 0, image.length);
@@ -185,7 +208,7 @@ public final class Icon {
         if (src == null) return image;
         Bitmap out;
         try {
-            out = render(src, number, strength, badge, safe, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale);
+            out = render(src, number, strength, badge, safe, tint, flipX, rotateDeg, badgeText, multiColor, badgeScale, iconPadding);
         } catch (Throwable t) {
             return image;
         }

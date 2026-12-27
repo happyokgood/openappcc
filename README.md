@@ -33,13 +33,18 @@ When cloning an APK, the on-device engine (`Cloner.java`) performs:
 ```text
 AndroidManifest.xml          App manifest (package io.openappcc, minSdk 29, targetSdk 34)
 build.ps1                    Zero-Gradle PowerShell build script (aapt2, javac, d8, zipalign, apksigner)
+hook/io/openappcc/hook/
+  BootstrapProvider.java     Standalone runtime hook & data transfer ContentProvider (+ opt-in DocsProvider)
 res/
   drawable/                  Rounded card, chip, pill, button, and launcher icon drawables
-  layout/                    activity_main.xml, dialog_clone.xml, row_app.xml, row_clone.xml
+  layout/                    activity_main.xml, dialog_clone.xml, dialog_progress.xml, row_app.xml, row_clone.xml, row_apk.xml
   values/                    colors.xml, strings.xml, styles.xml
+  values-night/              colors.xml, styles.xml (dark theme)
+  xml/                       shortcuts.xml (static launcher shortcuts)
 src/io/openappcc/
-  MainActivity.java          3-tab UI controller, Clone Studio, APK Doctor dialog, PackageInstaller
+  MainActivity.java          4-tab UI controller (Installed / Clones / APKs / Settings), Clone Studio, APK Doctor dialog, PackageInstaller
   Cloner.java                End-to-end APK cloning pipeline and apksig V1/V2/V3 signing
+  AppData.java               Open .zip backup/restore normalization and zip-slip protection
   Axml.java                  Binary AndroidManifest.xml AST parser and serializer
   Arsc.java                  resources.arsc package renamer and resource path resolver
   Dex.java                   In-place DEX string patcher with checksum/SHA-1 recalculation

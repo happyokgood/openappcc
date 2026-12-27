@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="status_bar">#020617</color>
+    <color name="app_bar">#0F172A</color>
+    <color name="accent">#38BDF8</color>
+    <color name="accent_dark">#7DD3FC</color>
+    <color name="accent_soft">#0C4A6E</color>
+    <color name="bg_page">#0B1220</color>
+    <color name="surface">#1E293B</color>
+    <color name="border">#334155</color>
+    <color name="border_input">#475569</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+    <color name="success_bg">#064E3B</color>
+    <color name="success_fg">#6EE7B7</color>
+    <color name="warn_bg">#78350F</color>
+    <color name="warn_fg">#FCD34D</color>
+    <color name="danger_bg">#7F1D1D</color>
+    <color name="danger_fg">#FCA5A5</color>
+    <color name="pill_bg">#334155</color>
+    <color name="other_tool_pill">#64748B</color>
+    <color name="top_btn_bg">#1E293B</color>
+    <color name="top_btn_fg">#E2E8F0</color>
+</resources>

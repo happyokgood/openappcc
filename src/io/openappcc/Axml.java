@@ -22,19 +22,34 @@ public final class Axml {
     static {
         ATTR_ID.put("label", 0x01010001L);
         ATTR_ID.put("name", 0x01010003L);
+        ATTR_ID.put("permission", 0x01010006L);
         ATTR_ID.put("enabled", 0x0101000EL);
         ATTR_ID.put("debuggable", 0x0101000FL);
         ATTR_ID.put("exported", 0x01010010L);
+        ATTR_ID.put("process", 0x01010011L);
         ATTR_ID.put("multiprocess", 0x01010013L);
         ATTR_ID.put("excludeFromRecents", 0x01010017L);
         ATTR_ID.put("authorities", 0x01010018L);
         ATTR_ID.put("initOrder", 0x0101001AL);
+        ATTR_ID.put("grantUriPermissions", 0x0101001BL);
         ATTR_ID.put("screenOrientation", 0x0101001EL);
+        ATTR_ID.put("configChanges", 0x0101001FL);
         ATTR_ID.put("value", 0x01010024L);
+        ATTR_ID.put("versionCode", 0x0101021BL);
         ATTR_ID.put("versionName", 0x0101021CL);
         ATTR_ID.put("targetSdkVersion", 0x01010270L);
         ATTR_ID.put("allowBackup", 0x01010280L);
+        ATTR_ID.put("installLocation", 0x010102B7L);
+        ATTR_ID.put("hardwareAccelerated", 0x010102D3L);
+        ATTR_ID.put("largeHeap", 0x0101035AL);
+        ATTR_ID.put("supportsRtl", 0x010103AFL);
+        ATTR_ID.put("showOnLockScreen", 0x010103C9L);
+        ATTR_ID.put("documentLaunchMode", 0x01010445L);
+        ATTR_ID.put("usesCleartextTraffic", 0x010104ECL);
         ATTR_ID.put("extractNativeLibs", 0x010104EAL);
+        ATTR_ID.put("resizeableActivity", 0x010104F6L);
+        ATTR_ID.put("supportsPictureInPicture", 0x010104F7L);
+        ATTR_ID.put("turnScreenOn", 0x0101056AL);
     }
 
     public static final class Attr {

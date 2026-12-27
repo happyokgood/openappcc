@@ -14,18 +14,25 @@ import android.content.pm.VersionedPackage;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.Parcelable;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import android.provider.DocumentsContract.Root;
+import android.provider.DocumentsProvider;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.MimeTypeMap;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -112,6 +119,20 @@ public final class BootstrapProvider extends ContentProvider {
                     applyBuildModel(customModel);
                 }
 
+                String buildProps = meta.getString("io.openappcc.BUILD_PROPS");
+                if (buildProps != null && !buildProps.isEmpty()) {
+                    applyBuildProps(buildProps);
+                }
+
+                String jvmProxy = meta.getString("io.openappcc.JVM_PROXY");
+                if (jvmProxy != null && !jvmProxy.isEmpty()) {
+                    applyJvmProxy(jvmProxy);
+                }
+
+                if ("true".equalsIgnoreCase(meta.getString("io.openappcc.WEBVIEW_DEBUG"))) {
+                    enableWebViewDebug();
+                }
+
                 String localeTag = meta.getString("io.openappcc.LOCALE");
                 Locale customLocale = (localeTag != null && !localeTag.isEmpty())
                         ? Locale.forLanguageTag(localeTag.replace('_', '-')) : null;
@@ -120,9 +141,17 @@ public final class BootstrapProvider extends ContentProvider {
                 }
 
                 String shotMode = meta.getString("io.openappcc.SCREENSHOTS");
+                boolean keepScreenOn = "true".equalsIgnoreCase(meta.getString("io.openappcc.KEEP_SCREEN_ON"));
+                boolean immersiveMode = "true".equalsIgnoreCase(meta.getString("io.openappcc.IMMERSIVE"));
+                boolean clearOnExit = "true".equalsIgnoreCase(meta.getString("io.openappcc.CLEAR_ON_EXIT"));
+                boolean forceCloseOnExit = "true".equalsIgnoreCase(meta.getString("io.openappcc.FORCE_CLOSE_EXIT"));
+                String lockPinHash = meta.getString("io.openappcc.LOCK_PIN_HASH");
+                boolean biometricLock = "true".equalsIgnoreCase(meta.getString("io.openappcc.BIOMETRIC_LOCK"));
                 Context appCtx = ctx.getApplicationContext();
                 if (appCtx instanceof Application) {
-                    registerLifecycle((Application) appCtx, clonedPkg, customLocale, shotMode);
+                    registerLifecycle((Application) appCtx, clonedPkg, customLocale, shotMode,
+                            keepScreenOn, immersiveMode, clearOnExit, forceCloseOnExit,
+                            lockPinHash, biometricLock);
                 }
             }
         } catch (Throwable ignored) {
@@ -639,9 +668,72 @@ public final class BootstrapProvider extends ContentProvider {
         }
     }
 
+    private static void applyBuildProps(String spec) {
+        Set<String> allowed = new LinkedHashSet<>(Arrays.asList(
+                "BRAND", "DEVICE", "PRODUCT", "HARDWARE", "BOARD", "MANUFACTURER", "MODEL", "SERIAL"));
+        for (String pair : spec.split("[;\n]")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0 || eq >= pair.length() - 1) continue;
+            String k = pair.substring(0, eq).trim().toUpperCase(Locale.US);
+            String v = pair.substring(eq + 1).trim();
+            if (!allowed.contains(k) || v.isEmpty()) continue;
+            try {
+                Field f = Build.class.getDeclaredField(k);
+                f.setAccessible(true);
+                f.set(null, v);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void applyJvmProxy(String spec) {
+        try {
+            String s = spec.trim();
+            boolean isSocks = false;
+            if (s.regionMatches(true, 0, "socks://", 0, 8) || s.regionMatches(true, 0, "socks5://", 0, 9)) {
+                isSocks = true;
+                s = s.substring(s.indexOf("://") + 3);
+            } else if (s.regionMatches(true, 0, "http://", 0, 7) || s.regionMatches(true, 0, "https://", 0, 8)) {
+                s = s.substring(s.indexOf("://") + 3);
+            }
+            int slash = s.indexOf('/');
+            if (slash > 0) s = s.substring(0, slash);
+            int colon = s.lastIndexOf(':');
+            if (colon <= 0 || colon >= s.length() - 1) return;
+            String host = s.substring(0, colon).trim();
+            String port = s.substring(colon + 1).trim();
+            if (host.isEmpty() || port.isEmpty()) return;
+            int portNum = Integer.parseInt(port);
+            if (portNum <= 0 || portNum > 65535) return;
+            if (isSocks) {
+                System.setProperty("socksProxyHost", host);
+                System.setProperty("socksProxyPort", String.valueOf(portNum));
+            } else {
+                System.setProperty("http.proxyHost", host);
+                System.setProperty("http.proxyPort", String.valueOf(portNum));
+                System.setProperty("https.proxyHost", host);
+                System.setProperty("https.proxyPort", String.valueOf(portNum));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void enableWebViewDebug() {
+        try {
+            Class<?> wv = Class.forName("android.webkit.WebView");
+            Method m = wv.getMethod("setWebContentsDebuggingEnabled", boolean.class);
+            m.invoke(null, Boolean.TRUE);
+        } catch (Throwable ignored) {
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private static void applyLocale(Context ctx, Locale loc) {
         Locale.setDefault(loc);
+        try {
+            android.os.LocaleList.setDefault(new android.os.LocaleList(loc));
+        } catch (Throwable ignored) {
+        }
         Resources res = ctx.getResources();
         if (res != null) {
             Configuration cfg = new Configuration(res.getConfiguration());
@@ -680,24 +772,196 @@ public final class BootstrapProvider extends ContentProvider {
         }
     }
 
-    private static void registerLifecycle(Application app, String clonedPkg, Locale loc, String shotMode) {
+    private static void performExitCleanup(Context ctx) {
+        try {
+            File cache = ctx.getCacheDir();
+            if (cache != null && cache.isDirectory()) {
+                File[] kids = cache.listFiles();
+                if (kids != null) {
+                    for (File k : kids) deleteRecursive(k, false);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> cmCls = Class.forName("android.webkit.CookieManager");
+            Object cm = cmCls.getMethod("getInstance").invoke(null);
+            if (cm != null) {
+                Class<?> vcCls = Class.forName("android.webkit.ValueCallback");
+                cmCls.getMethod("removeAllCookies", vcCls).invoke(cm, new Object[]{null});
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager)
+                    ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancelAll();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean verifyPinHash(String stored, String input) {
+        if (stored == null || input == null) return false;
+        int colon = stored.indexOf(':');
+        if (colon <= 0 || colon >= stored.length() - 1) return false;
+        String salt = stored.substring(0, colon);
+        String expected = stored.substring(colon + 1).toLowerCase(Locale.US);
+        try {
+            String actual = sha256Hex((salt + ":" + input).getBytes(StandardCharsets.UTF_8));
+            return MessageDigest.isEqual(
+                    expected.getBytes(StandardCharsets.US_ASCII),
+                    actual.getBytes(StandardCharsets.US_ASCII));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void showPinGate(Activity act, String pinHash, boolean[] unlocked, boolean[] gateShowing) {
+        try {
+            final android.widget.EditText et = new android.widget.EditText(act);
+            et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            et.setHint("Enter PIN / Password");
+            android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(act)
+                    .setTitle("Locked Clone")
+                    .setMessage("Enter PIN / password to unlock.")
+                    .setView(et)
+                    .setCancelable(false)
+                    .setPositiveButton("Unlock", null)
+                    .setNegativeButton("Exit", (d, w) -> {
+                        gateShowing[0] = false;
+                        act.finishAffinity();
+                    })
+                    .create();
+            dlg.setOnShowListener(di -> dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String entered = et.getText() != null ? et.getText().toString() : "";
+                if (verifyPinHash(pinHash, entered)) {
+                    unlocked[0] = true;
+                    gateShowing[0] = false;
+                    dlg.dismiss();
+                } else {
+                    et.setText("");
+                    android.widget.Toast.makeText(act, "Incorrect PIN", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            }));
+            dlg.show();
+        } catch (Throwable ignored) {
+            gateShowing[0] = false;
+        }
+    }
+
+    private static void showBiometricGate(Activity act, String pinHash, boolean[] unlocked, boolean[] gateShowing) {
+        boolean hasPin = pinHash != null && !pinHash.isEmpty();
+        if (Build.VERSION.SDK_INT < 29) {
+            if (hasPin) showPinGate(act, pinHash, unlocked, gateShowing);
+            else gateShowing[0] = false;
+            return;
+        }
+        try {
+            android.hardware.biometrics.BiometricPrompt.Builder b =
+                    new android.hardware.biometrics.BiometricPrompt.Builder(act)
+                            .setTitle("Unlock Clone");
+            if (hasPin) {
+                b.setNegativeButton("Use PIN", act.getMainExecutor(),
+                        (d, w) -> showPinGate(act, pinHash, unlocked, gateShowing));
+            } else {
+                b.setDeviceCredentialAllowed(true);
+            }
+            b.build().authenticate(new android.os.CancellationSignal(), act.getMainExecutor(),
+                    new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                            unlocked[0] = true;
+                            gateShowing[0] = false;
+                        }
+                        @Override
+                        public void onAuthenticationError(int code, CharSequence msg) {
+                            if (hasPin) {
+                                showPinGate(act, pinHash, unlocked, gateShowing);
+                            } else {
+                                gateShowing[0] = false;
+                                act.finishAffinity();
+                            }
+                        }
+                    });
+        } catch (Throwable ignored) {
+            if (hasPin) showPinGate(act, pinHash, unlocked, gateShowing);
+            else gateShowing[0] = false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void registerLifecycle(Application app, String clonedPkg, Locale loc, String shotMode,
+                                          boolean keepScreenOn, boolean immersiveMode, boolean clearOnExit,
+                                          boolean forceCloseOnExit, String lockPinHash, boolean biometricLock) {
+        final int[] startedCount = {0};
+        final boolean hasPin = lockPinHash != null && !lockPinHash.isEmpty();
+        final boolean needsLock = biometricLock || hasPin;
+        final boolean[] unlocked = {false};
+        final boolean[] gateShowing = {false};
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             private void applyWindow(Activity act) {
                 installCrashLogger(act, clonedPkg);
                 if (loc != null) applyLocale(act, loc);
                 Window w = act.getWindow();
-                if (w == null || shotMode == null) return;
+                if (w == null) return;
                 if ("allow".equals(shotMode)) {
                     w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 } else if ("block".equals(shotMode)) {
                     w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 }
+                if (keepScreenOn) {
+                    w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+                if (immersiveMode) {
+                    try {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            android.view.WindowInsetsController ctrl = w.getInsetsController();
+                            if (ctrl != null) {
+                                ctrl.hide(android.view.WindowInsets.Type.statusBars()
+                                        | android.view.WindowInsets.Type.navigationBars());
+                                ctrl.setSystemBarsBehavior(
+                                        android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                            }
+                        } else if (w.getDecorView() != null) {
+                            w.getDecorView().setSystemUiVisibility(
+                                    android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                            | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                                            | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
             @Override public void onActivityCreated(Activity a, Bundle b) { applyWindow(a); }
-            @Override public void onActivityResumed(Activity a) { applyWindow(a); }
-            @Override public void onActivityStarted(Activity a) {}
+            @Override public void onActivityResumed(Activity a) {
+                applyWindow(a);
+                if (needsLock && !unlocked[0] && !gateShowing[0] && !a.isFinishing()) {
+                    gateShowing[0] = true;
+                    if (biometricLock) {
+                        showBiometricGate(a, lockPinHash, unlocked, gateShowing);
+                    } else {
+                        showPinGate(a, lockPinHash, unlocked, gateShowing);
+                    }
+                }
+            }
+            @Override public void onActivityStarted(Activity a) { startedCount[0]++; }
             @Override public void onActivityPaused(Activity a) {}
-            @Override public void onActivityStopped(Activity a) {}
+            @Override public void onActivityStopped(Activity a) {
+                startedCount[0] = Math.max(0, startedCount[0] - 1);
+                if (startedCount[0] == 0 && !a.isChangingConfigurations()) {
+                    unlocked[0] = false;
+                    if (clearOnExit) {
+                        performExitCleanup(a.getApplicationContext() != null ? a.getApplicationContext() : a);
+                    }
+                    if (forceCloseOnExit) {
+                        android.os.Process.killProcess(android.os.Process.myPid());
+                    }
+                }
+            }
             @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
             @Override public void onActivityDestroyed(Activity a) {}
         });
@@ -1175,7 +1439,13 @@ public final class BootstrapProvider extends ContentProvider {
         final File dataDir = new File(ctx.getApplicationInfo().dataDir);
 
         try {
-            if ("/export".equals(path) && mode != null && mode.startsWith("r")) {
+            if ("/crash".equals(path) && mode != null && mode.startsWith("r")) {
+                File ext = ctx.getExternalFilesDir(null);
+                if (ext == null) throw new FileNotFoundException("External files dir unavailable");
+                File crash = new File(ext, "openappcc_crash.txt");
+                if (!crash.exists() || !crash.isFile()) throw new FileNotFoundException("No crash log recorded");
+                return ParcelFileDescriptor.open(crash, ParcelFileDescriptor.MODE_READ_ONLY);
+            } else if ("/export".equals(path) && mode != null && mode.startsWith("r")) {
                 final ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
                 new Thread(() -> {
                     try (OutputStream os = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]);
@@ -1209,7 +1479,12 @@ public final class BootstrapProvider extends ContentProvider {
                         }
                         extractDataZip(tmp, ctx, clonedPkg, origPkg);
                         ok = true;
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        android.util.Log.e("openappcc.data", "data import failed", t);
+                        try {
+                            pipe[0].closeWithError(t.getMessage() != null ? t.getMessage() : "import failed");
+                        } catch (Throwable ignored2) {
+                        }
                     } finally {
                         tmp.delete();
                     }
@@ -1236,4 +1511,224 @@ public final class BootstrapProvider extends ContentProvider {
     @Override public Uri insert(Uri u, ContentValues v) { return null; }
     @Override public int delete(Uri u, String s, String[] a) { return 0; }
     @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+
+    /**
+     * Opt-in DocumentsProvider exposing the clone's internal/external app data directories
+     * to the system Files app (guarded by android.permission.MANAGE_DOCUMENTS).
+     */
+    public static final class DocsProvider extends DocumentsProvider {
+        private static final String ROOT_INTERNAL = "internal";
+        private static final String ROOT_EXTERNAL = "external";
+
+        private static final String[] DEFAULT_ROOT_PROJECTION = {
+                Root.COLUMN_ROOT_ID,
+                Root.COLUMN_FLAGS,
+                Root.COLUMN_TITLE,
+                Root.COLUMN_SUMMARY,
+                Root.COLUMN_DOCUMENT_ID
+        };
+
+        private static final String[] DEFAULT_DOCUMENT_PROJECTION = {
+                Document.COLUMN_DOCUMENT_ID,
+                Document.COLUMN_MIME_TYPE,
+                Document.COLUMN_DISPLAY_NAME,
+                Document.COLUMN_LAST_MODIFIED,
+                Document.COLUMN_FLAGS,
+                Document.COLUMN_SIZE
+        };
+
+        @Override
+        public boolean onCreate() {
+            return true;
+        }
+
+        private File resolveRoot(Context ctx, String rootKey) throws FileNotFoundException {
+            if (ROOT_INTERNAL.equals(rootKey)) {
+                String dir = ctx.getApplicationInfo().dataDir;
+                if (dir == null || dir.isEmpty()) throw new FileNotFoundException("Internal data dir unavailable");
+                return new File(dir);
+            }
+            if (ROOT_EXTERNAL.equals(rootKey)) {
+                File ext = getExtDataDir(ctx);
+                if (ext == null || !ext.exists()) throw new FileNotFoundException("External data dir unavailable");
+                return ext;
+            }
+            throw new FileNotFoundException("Unknown root: " + rootKey);
+        }
+
+        private String[] parseDocId(String documentId) throws FileNotFoundException {
+            if (documentId == null) throw new FileNotFoundException("Null document ID");
+            int colon = documentId.indexOf(':');
+            if (colon <= 0) throw new FileNotFoundException("Invalid document ID: " + documentId);
+            String rootKey = documentId.substring(0, colon);
+            String rel = documentId.substring(colon + 1).replace('\\', '/');
+            if (rel.startsWith("/")) throw new SecurityException("Absolute path rejected");
+            if (!rel.isEmpty()) {
+                for (String seg : rel.split("/")) {
+                    if ("..".equals(seg)) throw new SecurityException("Path traversal rejected");
+                }
+            }
+            return new String[]{rootKey, rel};
+        }
+
+        private File resolveFile(Context ctx, String rootKey, String rel) throws FileNotFoundException {
+            File root = resolveRoot(ctx, rootKey);
+            try {
+                String rootCanon = root.getCanonicalPath();
+                File target = rel.isEmpty() ? root : new File(root, rel);
+                String targetCanon = target.getCanonicalPath();
+                if (!targetCanon.equals(rootCanon) && !targetCanon.startsWith(rootCanon + File.separator)) {
+                    throw new SecurityException("Path escape rejected");
+                }
+                return target;
+            } catch (IOException e) {
+                FileNotFoundException fnf = new FileNotFoundException(e.getMessage());
+                fnf.initCause(e);
+                throw fnf;
+            }
+        }
+
+        private static String mimeTypeFor(File f) {
+            if (f.isDirectory()) return Document.MIME_TYPE_DIR;
+            String name = f.getName();
+            int dot = name.lastIndexOf('.');
+            if (dot >= 0 && dot + 1 < name.length()) {
+                String ext = name.substring(dot + 1).toLowerCase(Locale.US);
+                String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                if (mime != null && !mime.isEmpty()) return mime;
+            }
+            return "application/octet-stream";
+        }
+
+        private void addDocRow(MatrixCursor cursor, String rootKey, String rel, File f) {
+            boolean isRoot = rel.isEmpty();
+            boolean isDir = f.isDirectory();
+            int flags = 0;
+            if (isDir) {
+                flags |= Document.FLAG_DIR_SUPPORTS_CREATE;
+                if (!isRoot) flags |= Document.FLAG_SUPPORTS_DELETE;
+            } else {
+                flags |= Document.FLAG_SUPPORTS_WRITE | Document.FLAG_SUPPORTS_DELETE;
+            }
+            String displayName = isRoot ? (ROOT_INTERNAL.equals(rootKey) ? "Internal Data" : "External Data") : f.getName();
+            MatrixCursor.RowBuilder row = cursor.newRow();
+            row.add(Document.COLUMN_DOCUMENT_ID, rootKey + ":" + rel);
+            row.add(Document.COLUMN_MIME_TYPE, mimeTypeFor(f));
+            row.add(Document.COLUMN_DISPLAY_NAME, displayName);
+            row.add(Document.COLUMN_LAST_MODIFIED, f.lastModified());
+            row.add(Document.COLUMN_FLAGS, flags);
+            row.add(Document.COLUMN_SIZE, isDir ? 0L : f.length());
+        }
+
+        @Override
+        public Cursor queryRoots(String[] projection) throws FileNotFoundException {
+            Context ctx = getContext();
+            if (ctx == null) throw new FileNotFoundException("No context");
+            MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_ROOT_PROJECTION);
+            CharSequence appLabelCs = ctx.getApplicationInfo().loadLabel(ctx.getPackageManager());
+            String appLabel = (appLabelCs != null && appLabelCs.length() > 0) ? appLabelCs.toString() : ctx.getPackageName();
+            int rootFlags = Root.FLAG_SUPPORTS_CREATE | Root.FLAG_LOCAL_ONLY;
+
+            String dataDir = ctx.getApplicationInfo().dataDir;
+            if (dataDir != null && !dataDir.isEmpty()) {
+                MatrixCursor.RowBuilder r = result.newRow();
+                r.add(Root.COLUMN_ROOT_ID, ROOT_INTERNAL);
+                r.add(Root.COLUMN_FLAGS, rootFlags);
+                r.add(Root.COLUMN_TITLE, appLabel + " (Internal)");
+                r.add(Root.COLUMN_SUMMARY, ctx.getPackageName());
+                r.add(Root.COLUMN_DOCUMENT_ID, ROOT_INTERNAL + ":");
+            }
+
+            File ext = getExtDataDir(ctx);
+            if (ext != null && ext.exists()) {
+                MatrixCursor.RowBuilder r = result.newRow();
+                r.add(Root.COLUMN_ROOT_ID, ROOT_EXTERNAL);
+                r.add(Root.COLUMN_FLAGS, rootFlags);
+                r.add(Root.COLUMN_TITLE, appLabel + " (External)");
+                r.add(Root.COLUMN_SUMMARY, ctx.getPackageName());
+                r.add(Root.COLUMN_DOCUMENT_ID, ROOT_EXTERNAL + ":");
+            }
+            return result;
+        }
+
+        @Override
+        public Cursor queryDocument(String documentId, String[] projection) throws FileNotFoundException {
+            Context ctx = getContext();
+            if (ctx == null) throw new FileNotFoundException("No context");
+            String[] parsed = parseDocId(documentId);
+            File f = resolveFile(ctx, parsed[0], parsed[1]);
+            if (!f.exists()) throw new FileNotFoundException("Document not found: " + documentId);
+            MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
+            addDocRow(result, parsed[0], parsed[1], f);
+            return result;
+        }
+
+        @Override
+        public Cursor queryChildDocuments(String parentDocumentId, String[] projection, String sortOrder) throws FileNotFoundException {
+            Context ctx = getContext();
+            if (ctx == null) throw new FileNotFoundException("No context");
+            String[] parsed = parseDocId(parentDocumentId);
+            File dir = resolveFile(ctx, parsed[0], parsed[1]);
+            if (!dir.exists() || !dir.isDirectory()) throw new FileNotFoundException("Not a directory: " + parentDocumentId);
+            MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
+            File[] children = dir.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    try {
+                        String childRel = parsed[1].isEmpty() ? child.getName() : (parsed[1] + "/" + child.getName());
+                        resolveFile(ctx, parsed[0], childRel);
+                        addDocRow(result, parsed[0], childRel, child);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return result;
+        }
+
+        @Override
+        public ParcelFileDescriptor openDocument(String documentId, String mode, CancellationSignal signal) throws FileNotFoundException {
+            Context ctx = getContext();
+            if (ctx == null) throw new FileNotFoundException("No context");
+            String[] parsed = parseDocId(documentId);
+            File f = resolveFile(ctx, parsed[0], parsed[1]);
+            int pfdMode = ParcelFileDescriptor.parseMode(mode != null ? mode : "r");
+            return ParcelFileDescriptor.open(f, pfdMode);
+        }
+
+        @Override
+        public String createDocument(String parentDocumentId, String mimeType, String displayName) throws FileNotFoundException {
+            Context ctx = getContext();
+            if (ctx == null) throw new FileNotFoundException("No context");
+            if (displayName == null || displayName.isEmpty() || ".".equals(displayName) || "..".equals(displayName)
+                    || displayName.indexOf('/') >= 0 || displayName.indexOf('\\') >= 0) {
+                throw new FileNotFoundException("Invalid display name");
+            }
+            String[] parsed = parseDocId(parentDocumentId);
+            File parent = resolveFile(ctx, parsed[0], parsed[1]);
+            if (!parent.isDirectory()) throw new FileNotFoundException("Parent is not a directory");
+            String childRel = parsed[1].isEmpty() ? displayName : (parsed[1] + "/" + displayName);
+            File child = resolveFile(ctx, parsed[0], childRel);
+            try {
+                boolean ok = Document.MIME_TYPE_DIR.equals(mimeType) ? child.mkdir() : child.createNewFile();
+                if (!ok) throw new FileNotFoundException("Failed to create " + displayName);
+            } catch (IOException e) {
+                FileNotFoundException fnf = new FileNotFoundException(e.getMessage());
+                fnf.initCause(e);
+                throw fnf;
+            }
+            return parsed[0] + ":" + childRel;
+        }
+
+        @Override
+        public void deleteDocument(String documentId) throws FileNotFoundException {
+            Context ctx = getContext();
+            if (ctx == null) throw new FileNotFoundException("No context");
+            String[] parsed = parseDocId(documentId);
+            if (parsed[1].isEmpty()) throw new SecurityException("Cannot delete root directory");
+            File target = resolveFile(ctx, parsed[0], parsed[1]);
+            if (!target.exists()) throw new FileNotFoundException("Document not found: " + documentId);
+            deleteRecursive(target, false);
+            if (target.exists()) throw new FileNotFoundException("Failed to delete: " + documentId);
+        }
+    }
 }

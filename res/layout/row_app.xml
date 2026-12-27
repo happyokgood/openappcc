@@ -84,9 +84,10 @@
 
         <TextView
             android:id="@+id/minus"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:background="@drawable/bg_step"
+            android:contentDescription="Decrease copies"
             android:gravity="center"
             android:text="@string/minus"
             android:textColor="@color/text_primary"
@@ -105,9 +106,10 @@
 
         <TextView
             android:id="@+id/plus"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:background="@drawable/bg_step"
+            android:contentDescription="Increase copies"
             android:gravity="center"
             android:text="@string/plus"
             android:textColor="@color/text_primary"
