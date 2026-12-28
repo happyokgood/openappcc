@@ -14,7 +14,7 @@ When cloning an APK, the on-device engine (`Cloner.java`) performs:
 - **Optional Pure-Java Runtime Hooks (`BootstrapProvider.java` -> `hook.dex`)**: Always injected on new clones (supporting authorized `.zip` app-data export/import and locked first-launch seed unpacking even when optional hooks are off), with per-hook fault isolation for signature spoofing, randomized Android ID, `FLAG_SECURE` screenshot control, custom locale/model/build props/User-Agent, status/nav bar colors, brightness, font scale, welcome message, double-Back confirm exit, minimize on Back, auto-exit timer, expiry date, incognito keyboard, clipboard auto-clear, mute notifications, ignore crashes, disable StrictMode, biometric/PIN launch lock, keep screen on, immersive mode, clear on exit, force-close on exit, WebView debugging, and JVM proxy.
 - **Open `.zip` App Data Backup, Restore & Migration (`AppData.java`, `BootstrapProvider.java`)**: Exports/imports `shared_prefs/`, `databases/` (including SQLite `-wal`/`-shm`), `files/`, `no_backup/`, `__de/`, `__ext/`, `__media/`, and `app_*` as plain `.zip` archives with zip-slip and symlink protection, `shared_prefs` filename/XML package rebasing, and caller signature verification (`io.openappcc.MANAGER_CERT`). Clones from other cloning tools are detected in the **Clones** tab under the **Other Tools** filter with a **Migrate** flow to export plain `.zip` data (via SAF folder/provider picker) and upgrade/import into an `openappcc` clone (or bundle via Clone Studio's `Initial App Data (.zip)`).
 - **Icon customization (`Icon.java`)**: Applies color tinting (12-color palette), horizontal/vertical flip, color inversion, saturation adjustment (`0%–200%`), `0°`/`90°`/`180°`/`270°` rotation, padding (`0%–25%`), custom icon image replacement, and numbered or custom text badges (up to 4 chars) onto launcher icons, with live preview in Clone Studio.
-- **Persistent Clone Key Ring (`Cloner.java`)**: Copies the bundled `assets/openappcc.p12` into private `no_backup/clone_keys/primary.p12` on first run so future `openappcc` app updates never change your clone-signing key. **Settings → Import Clone Key** extracts keys directly from an older `openappcc-release.apk`, GitHub Actions `.zip` artifact, or `.p12` keystore into the ring so older clones upgrade **in-place** without uninstalling (**Export Clone Key** saves a password-protected `.p12` backup).
+- **Encrypted Per-Device Clone Key Ring (`Cloner.java`)**: Generates a unique RSA-2048 + X.509v3 clone-signing key on-device on first run (no shared private key bundled in public APKs) and seals all key-ring entries in `no_backup/clone_keys/*.vault` using a hardware-backed `AndroidKeyStore` AES-256-GCM master key (StrongBox when available, TEE fallback). Legacy plaintext `.p12`/`.properties` files are transparently migrated and zero-wiped on load. **Settings → Import Clone Key** extracts keys from an older `openappcc-release.apk`, GitHub Actions `.zip` artifact, or `.p12` keystore so older clones upgrade **in-place** without uninstalling; **Export Clone Key** requires biometric/device-lock authentication (`FLAG_SECURE` dialog, min 8-char confirmed password) to save an encrypted `.p12` backup.
 - **Aligned ZIP repacking, ABI filter & V1/V2/V3 signing (`Cloner.java`)**: Supports `Keep Device ABI Only`, explicit ABI filter with foreign split-APK skipping (`shouldSkipAbiSplit`), optional `Compress Native Libs` (`extractNativeLibs=true`), optional `V1-Only APK Signing`, 16 KB `.so` alignment for Android 15/16, and V1/V2/V3 signing using `apksig`.
 - **On-device APK Doctor (`Doctor.java`)**: Inspects any installed app or APK for real v1/v2/v3 signing schemes, SDK versions, ABIs, provider/permission counts, split APKs, known packer signatures, and actionable `[TIP]` cloning advice.
 - **In-place Clone Updates & Split-aware Install (`MainActivity.java`, `InstallReceiver.java`)**: Updates existing clones in-place (keeping app data) with one-tap **Upgrade** (saved settings), batch **Upgrade All (N)**, or **Edit** (Clone Studio), requests Android 14+ update ownership (`ENFORCE_UPDATE_OWNERSHIP`), and supports `Export APK Only`.
@@ -30,8 +30,8 @@ When cloning an APK, the on-device engine (`Cloner.java`) performs:
   5. **Privacy, Network & App Lock** *(collapsed, 3 sub-groups)*: *Identity & Spoofing* (Standalone GMS/Firebase, disable crash reporters, Android ID, screenshots, locale, model, build props, User-Agent); *Permissions & Network* (strip `INTERNET` / notifications / camera+mic / wake+NFC+admin, block cleartext, trust user CA, WebView opt-out, disable Custom Tabs, JVM proxy); *App Lock & Clipboard* (biometric lock, PIN lock, expiry date `YYYY-MM-DD`, incognito keyboard, clipboard auto-clear timer).
   6. **Lifecycle, Storage & Debugging** *(collapsed, 3 sub-groups)*: *Launch & Exit* (disable autostart, widgets, link defaults, watch/TV, exclude from recents, disable backup, double-Back confirm exit, minimize on Back, clear on exit, force-close on exit, auto-exit timer); *Data & Files* (mute notifications, expose `DocumentsProvider` with warning dialog); *Developer Diagnostics* (debuggable, WebView debugging, ignore crashes, disable StrictMode, reset app settings).
   - Searching or toggling **Active Only** auto-expands matching blocks and shows hit counts; clearing returns to Blocks 1–2 open, 3–6 collapsed.
-- **Clones**: Sub-filter chips (`openappcc (N)`, `Upgradable (N)`, `Other Tools (N)`, `All (N)`), searchable by name, package, or clone note. Shows a crisp **UPDATE** accent pill when the original app has a newer `versionCode` and displays `io.openappcc.NOTE` right on the card. When outdated `openappcc` clones exist, an **Upgrade All (N)** banner triggers sequential fast upgrades using each clone's saved settings. Row actions separate **Open**, **Upgrade** (fast, saved settings), **Edit** (Clone Studio), and **⋮** (Data Export/Import, Crash Log, APK Doctor, Uninstall). Clones from other tools show `EXT #n` badge with `Upgrade`, `Migrate`, and bottom `Export Other Tool Data` SAF flow.
-- **APKs**: Lists built APK / split-APK sets staged in cache with `Install` (signer-mismatch safe), `Upgrade`, `Modify`, `Delete`, `Delete All`, and row-tap actions (`Save / Export`, `APK Doctor`).
+- **Clones**: Sub-filter chips (`openappcc (N)`, `Upgradable (N)`, `Other Tools (N)`, `All (N)`), searchable by name, package, or clone note. Shows a crisp **UPDATE** accent pill when the original app has a newer `versionCode`, a tappable amber **KEY CHANGE** pill on older `openappcc` clones whose signing key is not yet in the key ring (opening the old-key import prompt), and displays `io.openappcc.NOTE` right on the card. When outdated `openappcc` clones exist, an **Upgrade All (N)** banner triggers sequential fast upgrades using each clone's saved settings. Row actions show **Upgrade** (fast, saved settings) only when a newer original app version is installed; otherwise **Open**, **Edit** (Clone Studio, or **Convert** on up-to-date other-tool clones), and **⋮** (Data Export/Import, Crash Log, APK Doctor, `Update from APK…`, Uninstall). Clones from other tools show `EXT #n` badge with `Migrate` and bottom `Export Other Tool Data` SAF flow.
+- **APKs**: Lists built APK / split-APK sets staged in cache with `Install` (signer-mismatch safe), `Upgrade` (shown only when a newer original app version is installed), and `⋮` / row-tap actions (`Save / Export`, `Modify`, `Update from APK…`, `APK Doctor`, `Delete`, `Delete All`).
 - **Settings (5 Clear Blocks)**: Organized into titled cards with helper subtitles:
   1. **Appearance & Theme** (Theme Mode API 31+, default badge size with live preview, 12-color palette)
   2. **Default Cloning Profile** (baseline switches for Icon & Naming, Packaging & Engine, Privacy & Lifecycle)
@@ -83,7 +83,7 @@ pwsh -File .\build.ps1
 
 What `build.ps1` does automatically:
 1. Auto-discovers JDK (`JAVA_HOME` or standard Java directories) and Android SDK (`ANDROID_HOME` / `ANDROID_SDK_ROOT`).
-2. Generates a local self-signed PKCS12 keystore at `assets/openappcc.p12` if one does not exist (ignored by Git).
+2. Generates a local release-signing keystore at `release.p12` (outside `assets/`, ignored by Git) if one does not exist. No shared clone-signing key is bundled inside `assets/` unless you explicitly place `assets/openappcc.p12` and pass `OPENAPPCC_KS_PASS`.
 3. Runs `aapt2 compile` -> `aapt2 link` -> `javac --release 11` -> `jar` + `d8` -> `zipalign` -> `apksigner sign` (V1/V2/V3) -> `apksigner verify`.
 4. Outputs the signed APK to `openappcc-release.apk`.
 
@@ -93,12 +93,13 @@ What `build.ps1` does automatically:
   ```powershell
   pwsh -File .\build.ps1 -Stage sign
   ```
-- Override local keystore alias/password via environment variables (no passwords are hardcoded in source):
+- Override local release keystore alias/password via environment variables (no passwords are hardcoded in source):
   ```powershell
-  $env:OPENAPPCC_KS_ALIAS = "<your-alias>"
-  $env:OPENAPPCC_KS_PASS  = "<your-password>"
+  $env:RELEASE_KS_ALIAS = "<your-alias>"
+  $env:RELEASE_KS_PASS  = "<your-password>"
   pwsh -File .\build.ps1
   ```
+- *(Optional)* Bundle a custom clone-signing keystore at `assets/openappcc.p12` using `OPENAPPCC_KS_ALIAS` and `OPENAPPCC_KS_PASS`.
 
 ### Install on a Device or Emulator
 
@@ -116,7 +117,7 @@ Add these **Repository Secrets** in GitHub (`Settings -> Secrets and variables -
 - `RELEASE_KEYSTORE_B64`: Base64-encoded PKCS12 release keystore (signs `openappcc-release.apk`, kept hidden outside APK)
 - `RELEASE_KS_ALIAS`: Release key alias (e.g. `release`)
 - `RELEASE_KS_PASS`: Release keystore/key password
-- `OPENAPPCC_KEYSTORE_B64` *(optional)*: Base64-encoded `assets/openappcc.p12` (signs cloned apps on-device so clone updates keep the same cert)
+- `OPENAPPCC_KEYSTORE_B64` *(optional, private builds only)*: Base64-encoded `assets/openappcc.p12` (omit for public releases so no shared clone private key is shipped inside the APK; each device generates its own encrypted RSA-2048 key)
 - `OPENAPPCC_KS_ALIAS` *(optional)*: Key alias inside `OPENAPPCC_KEYSTORE_B64`
 - `OPENAPPCC_KS_PASS` *(optional)*: Password for `OPENAPPCC_KEYSTORE_B64`
 

@@ -99,6 +99,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_CUSTOM_ICON = 413;
     private static final int REQ_IMPORT_CLONE_KEY = 414;
     private static final int REQ_EXPORT_CLONE_KEY = 415;
+    private static final int REQ_CONFIRM_EXPORT_KEY = 416;
     private static final String PREFS = "openappcc_prefs";
     private File pendingExportApk;
     private CloneRow pendingUpdateClone;
@@ -141,6 +142,7 @@ public class MainActivity extends Activity {
         int cloneNum;
         boolean hasSpoofSig;
         boolean isOtherTool;
+        boolean needsKeyChange;
         Drawable icon;
     }
 
@@ -516,7 +518,7 @@ public class MainActivity extends Activity {
     }
 
     private void setupSettings() {
-        String ver = "1.7.1";
+        String ver = "1.7.2";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) ver = pi.versionName;
@@ -526,7 +528,7 @@ public class MainActivity extends Activity {
         about.setText("Package: io.openappcc v" + ver + "\n"
                 + "Engine: AST AXML + ARSC + In-Place DEX + V1/V2/V3 apksig\n"
                 + "Data Transfer: Open .zip Export/Import & Seed Bundling\n"
-                + "Keystore: persistent no_backup/clone_keys/ key ring\n"
+                + "Keystore: per-device RSA-2048 • AndroidKeyStore AES-256-GCM vault\n"
                 + "Tip: Import an older openappcc APK/.p12 to upgrade old clones in-place.");
         refreshKeyRingInfo();
 
@@ -985,6 +987,15 @@ public class MainActivity extends Activity {
                 r.highestCloneNum = maxNumByOrig.getOrDefault(r.pkg, 0);
             }
 
+            List<String> ownClonePkgs = new ArrayList<>();
+            for (CloneRow cr : scannedClones) {
+                if (!cr.isOtherTool && cr.pkg != null) ownClonePkgs.add(cr.pkg);
+            }
+            Set<String> missingKeyPkgs = Cloner.findPackagesMissingKey(this, ownClonePkgs);
+            for (CloneRow cr : scannedClones) {
+                cr.needsKeyChange = !cr.isOtherTool && missingKeyPkgs.contains(cr.pkg);
+            }
+
             Collections.sort(scannedApps, (a, b) -> {
                 int c = Boolean.compare(b.launchable, a.launchable);
                 return c != 0 ? c : a.label.compareToIgnoreCase(b.label);
@@ -1116,7 +1127,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isCloneUpgradable(CloneRow c) {
-        if (c == null || c.origPkg == null) return false;
+        if (c == null || c.origPkg == null || c.versionCode <= 0) return false;
         AppRow orig = allAppsByPkg.get(c.origPkg);
         return orig != null && orig.versionCode > c.versionCode;
     }
@@ -2498,19 +2509,95 @@ public class MainActivity extends Activity {
     }
 
     private void promptExportCloneKey() {
-        EditText pwEt = new EditText(this);
-        pwEt.setHint("Export password (min 6 chars)");
-        pwEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        if (km != null && km.isDeviceSecure()) {
+            try {
+                android.hardware.biometrics.BiometricPrompt.Builder b =
+                        new android.hardware.biometrics.BiometricPrompt.Builder(this)
+                                .setTitle("Unlock Clone Key Export")
+                                .setSubtitle("Confirm your device lock to export the signing key");
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    b.setAllowedAuthenticators(
+                            android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                    | android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+                } else {
+                    b.setDeviceCredentialAllowed(true);
+                }
+                b.build().authenticate(
+                        new android.os.CancellationSignal(),
+                        getMainExecutor(),
+                        new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
+                                runOnUiThread(() -> {
+                                    if (uiAlive()) showExportCloneKeyPasswordDialog();
+                                });
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int errorCode, CharSequence errString) {
+                                runOnUiThread(() -> {
+                                    if (!uiAlive()) return;
+                                    if (errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                                            || errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                                            || errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_NEGATIVE_BUTTON) {
+                                        return;
+                                    }
+                                    if (errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS
+                                            || errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT
+                                            || errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE) {
+                                        Intent confirm = km.createConfirmDeviceCredentialIntent(
+                                                "Unlock Clone Key Export",
+                                                "Confirm your device lock to export the signing key");
+                                        if (confirm != null) {
+                                            startActivityForResult(confirm, REQ_CONFIRM_EXPORT_KEY);
+                                            return;
+                                        }
+                                    }
+                                    Toast.makeText(MainActivity.this, "Authentication failed: " + errString, Toast.LENGTH_SHORT).show();
+                                });
+                            }
+                        });
+                return;
+            } catch (Throwable ignored) {
+                Intent confirm = km.createConfirmDeviceCredentialIntent(
+                        "Unlock Clone Key Export",
+                        "Confirm your device lock to export the signing key");
+                if (confirm != null) {
+                    startActivityForResult(confirm, REQ_CONFIRM_EXPORT_KEY);
+                    return;
+                }
+            }
+        }
+        showExportCloneKeyPasswordDialog();
+    }
+
+    private void showExportCloneKeyPasswordDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
-        pwEt.setPadding(pad, pad, pad, pad);
-        new AlertDialog.Builder(this)
+        box.setPadding(pad, dp(8), pad, dp(4));
+        EditText pwEt = new EditText(this);
+        pwEt.setHint("Export password (min 8 chars)");
+        pwEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText pwConfirmEt = new EditText(this);
+        pwConfirmEt.setHint("Confirm export password");
+        pwConfirmEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(pwEt);
+        box.addView(pwConfirmEt);
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("Export Clone Key (.p12)")
-                .setMessage("Choose a password to protect your clone-signing key backup. Keep it safe so future installs can upgrade existing clones in-place.")
-                .setView(pwEt)
+                .setMessage("Choose a strong password to encrypt your clone-signing key backup. Keep it safe so future installs can upgrade existing clones in-place.")
+                .setView(box)
                 .setPositiveButton("Save .p12", (d, w) -> {
                     String pw = pwEt.getText() != null ? pwEt.getText().toString() : "";
-                    if (pw.length() < 6) {
-                        Toast.makeText(this, "Password must be at least 6 characters", Toast.LENGTH_SHORT).show();
+                    String pw2 = pwConfirmEt.getText() != null ? pwConfirmEt.getText().toString() : "";
+                    if (pw.length() < 8) {
+                        Toast.makeText(this, "Password must be at least 8 characters", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (!pw.equals(pw2)) {
+                        Toast.makeText(this, "Passwords do not match", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     pendingExportKeyPass = pw.toCharArray();
@@ -2521,21 +2608,33 @@ public class MainActivity extends Activity {
                     startActivityForResult(i, REQ_EXPORT_CLONE_KEY);
                 })
                 .setNegativeButton("Cancel", null)
-                .show();
+                .create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                    android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        dlg.show();
     }
 
     private void refreshKeyRingInfo() {
-        if (settingsKeyRingInfoTv == null) return;
         final Set<String> ownPkgs = new HashSet<>();
         for (CloneRow c : cloneRows) {
             if (!c.isOtherTool && c.pkg != null) ownPkgs.add(c.pkg);
         }
+        final boolean needDesc = settingsKeyRingInfoTv != null;
         worker.execute(() -> {
-            String desc = Cloner.describeKeyRing(this, ownPkgs);
+            final Set<String> missing = Cloner.findPackagesMissingKey(this, ownPkgs);
+            final String desc = needDesc ? Cloner.describeKeyRing(this, ownPkgs) : null;
             runOnUiThread(() -> {
-                if (uiAlive() && settingsKeyRingInfoTv != null) {
+                if (!uiAlive()) return;
+                if (settingsKeyRingInfoTv != null && desc != null) {
                     settingsKeyRingInfoTv.setText(desc);
                 }
+                for (CloneRow c : cloneRows) {
+                    c.needsKeyChange = !c.isOtherTool && missing.contains(c.pkg);
+                }
+                if (clonesAdapter != null) clonesAdapter.notifyDataSetChanged();
             });
         });
     }
@@ -3389,6 +3488,12 @@ public class MainActivity extends Activity {
                     });
                 }
             });
+            return;
+        }
+        if (requestCode == REQ_CONFIRM_EXPORT_KEY) {
+            if (resultCode == RESULT_OK && uiAlive()) {
+                showExportCloneKeyPasswordDialog();
+            }
             return;
         }
         if (requestCode == REQ_EXPORT_CLONE_KEY) {
@@ -4352,7 +4457,7 @@ public class MainActivity extends Activity {
 
     static final class CloneVH {
         ImageView icon;
-        TextView label, updatePill, numPill, pkg, orig, note, btnOpen, btnUpdate, btnEdit, btnMore;
+        TextView label, updatePill, keyPill, numPill, pkg, orig, note, btnOpen, btnUpdate, btnEdit, btnMore;
         GradientDrawable pillBg;
     }
 
@@ -4596,6 +4701,7 @@ public class MainActivity extends Activity {
                 vh.icon = row.findViewById(R.id.cloneIcon);
                 vh.label = row.findViewById(R.id.cloneLabel);
                 vh.updatePill = row.findViewById(R.id.cloneUpdatePill);
+                vh.keyPill = row.findViewById(R.id.cloneKeyPill);
                 vh.numPill = row.findViewById(R.id.cloneNumPill);
                 vh.pkg = row.findViewById(R.id.clonePkg);
                 vh.orig = row.findViewById(R.id.cloneOrigin);
@@ -4621,8 +4727,23 @@ public class MainActivity extends Activity {
 
             vh.pkg.setText(cr.pkg);
             AppRow origApp = cr.origPkg != null ? allAppsByPkg.get(cr.origPkg) : null;
-            boolean hasUpdate = origApp != null && origApp.versionCode > cr.versionCode;
+            boolean hasUpdate = isCloneUpgradable(cr);
             vh.updatePill.setVisibility(hasUpdate ? View.VISIBLE : View.GONE);
+            boolean showKeyChange = !cr.isOtherTool && cr.needsKeyChange;
+            vh.keyPill.setVisibility(showKeyChange ? View.VISIBLE : View.GONE);
+            if (showKeyChange) {
+                vh.keyPill.setText(hasUpdate ? "KEY CHANGE \u2022 Import old key" : "KEY CHANGE");
+                vh.keyPill.setOnClickListener(v -> new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Signing Key Change Needed")
+                        .setMessage(cr.label + " was built with an older openappcc signing key that is not in your key ring.\n\n"
+                                + "\u2022 To upgrade in-place without uninstalling: import that older openappcc-release.apk (or .p12 key).\n"
+                                + "\u2022 Without the old key, upgrading requires a one-time Backup & Replace.")
+                        .setPositiveButton("Import Old APK / Key", (d, w) -> launchImportCloneKeyPicker())
+                        .setNegativeButton("Close", null)
+                        .show());
+            } else {
+                vh.keyPill.setOnClickListener(null);
+            }
             if (cr.isOtherTool) {
                 if (hasUpdate) {
                     vh.orig.setText("Other Tool • From: " + cr.origPkg + " • Upgrade v" + cr.versionName + " -> v" + origApp.versionName);
@@ -4651,32 +4772,47 @@ public class MainActivity extends Activity {
                 }
             });
             final AppRow matchedOrig = origApp;
-            vh.btnUpdate.setText("Upgrade");
-            vh.btnUpdate.setOnClickListener(v -> {
-                if (cr.isOtherTool) {
-                    startUpgradeForOtherTool(cr, null);
-                } else if (matchedOrig != null) {
-                    fastUpgradeClone(cr, matchedOrig);
+            if (cr.isOtherTool) {
+                if (hasUpdate) {
+                    vh.btnUpdate.setVisibility(View.VISIBLE);
+                    vh.btnUpdate.setText("Upgrade");
+                    vh.btnUpdate.setOnClickListener(v -> startUpgradeForOtherTool(cr, null));
+                    vh.btnEdit.setVisibility(View.GONE);
                 } else {
-                    showMissingOrigCloneDialog(cr, true);
+                    vh.btnUpdate.setVisibility(View.GONE);
+                    vh.btnEdit.setVisibility(View.VISIBLE);
+                    vh.btnEdit.setText("Convert");
+                    vh.btnEdit.setContentDescription("Convert clone to openappcc");
+                    vh.btnEdit.setOnClickListener(v -> startUpgradeForOtherTool(cr, null));
                 }
-            });
-            vh.btnEdit.setText("Edit");
-            vh.btnEdit.setOnClickListener(v -> {
-                if (cr.isOtherTool) {
-                    startUpgradeForOtherTool(cr, null);
-                } else if (matchedOrig != null) {
-                    openCloneStudio(matchedOrig, null, cr);
-                } else {
-                    showMissingOrigCloneDialog(cr, false);
-                }
-            });
+            } else {
+                vh.btnUpdate.setVisibility(hasUpdate ? View.VISIBLE : View.GONE);
+                vh.btnUpdate.setText("Upgrade");
+                vh.btnUpdate.setOnClickListener(v -> {
+                    if (matchedOrig != null) {
+                        fastUpgradeClone(cr, matchedOrig);
+                    } else {
+                        showMissingOrigCloneDialog(cr, true);
+                    }
+                });
+                vh.btnEdit.setVisibility(View.VISIBLE);
+                vh.btnEdit.setText("Edit");
+                vh.btnEdit.setContentDescription("Edit clone in Clone Studio");
+                vh.btnEdit.setOnClickListener(v -> {
+                    if (matchedOrig != null) {
+                        openCloneStudio(matchedOrig, null, cr);
+                    } else {
+                        showMissingOrigCloneDialog(cr, false);
+                    }
+                });
+            }
             vh.btnMore.setOnClickListener(v -> {
                 PopupMenu menu = new PopupMenu(MainActivity.this, v);
                 menu.getMenu().add(0, 1, 0, cr.isOtherTool ? "Migrate Data" : "Data (Export / Import)");
                 if (!cr.isOtherTool) menu.getMenu().add(0, 2, 1, "Crash Log");
                 menu.getMenu().add(0, 3, 2, "APK Doctor");
-                menu.getMenu().add(0, 4, 3, "Uninstall");
+                if (!hasUpdate) menu.getMenu().add(0, 5, 3, "Update from APK\u2026");
+                menu.getMenu().add(0, 4, 4, "Uninstall");
                 menu.setOnMenuItemClickListener(item -> {
                     int id = item.getItemId();
                     if (id == 1) {
@@ -4686,6 +4822,12 @@ public class MainActivity extends Activity {
                         showCloneCrashLog(cr);
                     } else if (id == 3) {
                         showDoctorDialog(cr.label, new File(cr.sourceDir), cr.splitDirs);
+                    } else if (id == 5) {
+                        pendingUpdateClone = cr;
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType("*/*");
+                        startActivityForResult(i, REQ_PICK_UPDATE_APK);
                     } else if (id == 4) {
                         new AlertDialog.Builder(MainActivity.this)
                                 .setTitle("Uninstall " + cr.label + "?")
@@ -4751,11 +4893,12 @@ public class MainActivity extends Activity {
             }
             vh.meta.setText(instPart + verPart + formatBytes(r.totalBytes) + " • " + dateStr);
 
+            final AppRow apkMatchedOrig = r.origPkg != null ? allAppsByPkg.get(r.origPkg) : null;
+            final boolean hasUpgrade = r.versionCode > 0 && apkMatchedOrig != null && apkMatchedOrig.versionCode > r.versionCode;
             Runnable doUpgrade = () -> {
-                AppRow matchedOrig = r.origPkg != null ? allAppsByPkg.get(r.origPkg) : null;
                 CloneRow target = buildTargetCloneRow(r);
-                if (matchedOrig != null) {
-                    openCloneStudio(matchedOrig, null, target);
+                if (apkMatchedOrig != null) {
+                    openCloneStudio(apkMatchedOrig, null, target);
                 } else {
                     new AlertDialog.Builder(MainActivity.this)
                             .setTitle("Upgrade " + r.label)
@@ -4772,6 +4915,13 @@ public class MainActivity extends Activity {
                             .setNegativeButton("Cancel", null)
                             .show();
                 }
+            };
+            Runnable doPickUpdateApk = () -> {
+                pendingUpdateClone = buildTargetCloneRow(r);
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*");
+                startActivityForResult(i, REQ_PICK_UPDATE_APK);
             };
             Runnable doDelete = () -> new AlertDialog.Builder(MainActivity.this)
                     .setTitle("Delete Created APK?")
@@ -4797,17 +4947,20 @@ public class MainActivity extends Activity {
             final String[] finalSplits = splitPaths;
 
             vh.btnInstall.setOnClickListener(v -> installOrPromptReplace(r.apkFiles, r.pkg));
+            vh.btnUpgrade.setVisibility(hasUpgrade ? View.VISIBLE : View.GONE);
             vh.btnUpgrade.setOnClickListener(v -> doUpgrade.run());
             vh.btnMore.setOnClickListener(v -> {
                 PopupMenu menu = new PopupMenu(MainActivity.this, v);
                 menu.getMenu().add(0, 1, 0, nApks == 1 ? "Save / Export (.apk)" : "Save / Export (.apks)");
                 menu.getMenu().add(0, 2, 1, "Modify");
-                menu.getMenu().add(0, 3, 2, "APK Doctor");
-                menu.getMenu().add(0, 4, 3, "Delete");
+                if (!hasUpgrade) menu.getMenu().add(0, 5, 2, "Update from APK\u2026");
+                menu.getMenu().add(0, 3, 3, "APK Doctor");
+                menu.getMenu().add(0, 4, 4, "Delete");
                 menu.setOnMenuItemClickListener(item -> {
                     int id = item.getItemId();
                     if (id == 1) exportCreatedApk(r);
                     else if (id == 2) openCloneStudio(buildSelfAppRow(r), null, buildTargetCloneRow(r));
+                    else if (id == 5) doPickUpdateApk.run();
                     else if (id == 3) showDoctorDialog(r.label, r.baseApk, finalSplits);
                     else if (id == 4) doDelete.run();
                     return true;
@@ -4815,24 +4968,28 @@ public class MainActivity extends Activity {
                 menu.show();
             });
             row.setOnClickListener(v -> {
-                String[] actions = {
-                        "Install",
-                        nApks == 1 ? "Save / Export (.apk)" : "Save / Export (.apks)",
-                        "Upgrade",
-                        "Modify",
-                        "APK Doctor",
-                        "Delete"
-                };
+                List<String> actionLabels = new ArrayList<>();
+                List<Runnable> actionRunners = new ArrayList<>();
+                actionLabels.add("Install");
+                actionRunners.add(() -> installOrPromptReplace(r.apkFiles, r.pkg));
+                actionLabels.add(nApks == 1 ? "Save / Export (.apk)" : "Save / Export (.apks)");
+                actionRunners.add(() -> exportCreatedApk(r));
+                if (hasUpgrade) {
+                    actionLabels.add("Upgrade");
+                    actionRunners.add(doUpgrade);
+                } else {
+                    actionLabels.add("Update from APK\u2026");
+                    actionRunners.add(doPickUpdateApk);
+                }
+                actionLabels.add("Modify");
+                actionRunners.add(() -> openCloneStudio(buildSelfAppRow(r), null, buildTargetCloneRow(r)));
+                actionLabels.add("APK Doctor");
+                actionRunners.add(() -> showDoctorDialog(r.label, r.baseApk, finalSplits));
+                actionLabels.add("Delete");
+                actionRunners.add(doDelete);
                 new AlertDialog.Builder(MainActivity.this)
                         .setTitle(r.label + " (" + r.pkg + ")")
-                        .setItems(actions, (d, which) -> {
-                            if (which == 0) installOrPromptReplace(r.apkFiles, r.pkg);
-                            else if (which == 1) exportCreatedApk(r);
-                            else if (which == 2) doUpgrade.run();
-                            else if (which == 3) openCloneStudio(buildSelfAppRow(r), null, buildTargetCloneRow(r));
-                            else if (which == 4) showDoctorDialog(r.label, r.baseApk, finalSplits);
-                            else if (which == 5) doDelete.run();
-                        })
+                        .setItems(actionLabels.toArray(new String[0]), (d, which) -> actionRunners.get(which).run())
                         .setNegativeButton("Close", null)
                         .show();
             });

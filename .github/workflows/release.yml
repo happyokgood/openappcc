@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           mkdir -p assets
 
-          # 1. On-device clone-signing key (bundled in assets/openappcc.p12; credentials injected at build time)
+          # 1. Optional custom clone-signing key (omitted by default; each device generates a unique hardware-encrypted RSA-2048 key)
           REPO_NAME="${GITHUB_REPOSITORY##*/}"
           if [ -n "${CLONE_KS_B64}" ]; then
             printf '%s' "${CLONE_KS_B64}" | base64 -d > assets/openappcc.p12
@@ -48,16 +48,13 @@ jobs:
               EFF_CLONE_ALIAS="${DETECTED_ALIAS:-${REPO_NAME}}"
             fi
             keytool -list -keystore assets/openappcc.p12 -storetype PKCS12 -storepass "${EFF_CLONE_PASS}" >/dev/null
+            echo "::add-mask::${EFF_CLONE_PASS}"
           else
-            echo "::warning::OPENAPPCC_KEYSTORE_B64 not set; generating fallback assets/openappcc.p12. Existing installs keep their on-device clone_keys/primary.p12 automatically; set OPENAPPCC_KEYSTORE_B64 in GitHub Secrets to keep fresh installs on the same key."
-            EFF_CLONE_ALIAS="${CLONE_ALIAS:-clone}"
-            EFF_CLONE_PASS="${CLONE_PASS:-$(openssl rand -hex 16)}"
-            keytool -genkeypair -keystore assets/openappcc.p12 -storetype PKCS12 \
-              -storepass "${EFF_CLONE_PASS}" -alias "${EFF_CLONE_ALIAS}" -keypass "${EFF_CLONE_PASS}" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=openappcc-clone,O=openappcc,C=US" >/dev/null
+            rm -f assets/openappcc.p12
+            EFF_CLONE_ALIAS=""
+            EFF_CLONE_PASS=""
+            echo "::notice::No shared clone keystore bundled; each device generates a unique hardware-encrypted RSA-2048 clone key on first launch."
           fi
-          echo "::add-mask::${EFF_CLONE_PASS}"
           echo "EFF_CLONE_ALIAS=${EFF_CLONE_ALIAS}" >> "$GITHUB_ENV"
           echo "EFF_CLONE_PASS=${EFF_CLONE_PASS}" >> "$GITHUB_ENV"
 

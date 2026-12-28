@@ -56,23 +56,37 @@ $apksignerJar = Join-Path $btDir 'lib\apksigner.jar'
 if (-not (Test-Path $apksignerJar)) { throw "apksigner.jar not found at $apksignerJar" }
 
 $assetsDir = Join-Path $here 'assets'
-$keystore = Join-Path $assetsDir 'openappcc.p12'
-$ksAlias = if ($env:OPENAPPCC_KS_ALIAS) { $env:OPENAPPCC_KS_ALIAS } else { 'clone' }
-$ksPass = $env:OPENAPPCC_KS_PASS
 New-Item -ItemType Directory -Force $assetsDir | Out-Null
-if (-not (Test-Path $keystore)) {
-    if (-not $ksPass) {
+
+# Optional custom clone-signing key in assets/openappcc.p12 (omitted by default; each device generates its own encrypted RSA-2048 key)
+$cloneKeystore = Join-Path $assetsDir 'openappcc.p12'
+$ksAlias = ''
+$ksPass = ''
+if (Test-Path $cloneKeystore) {
+    if (-not $env:OPENAPPCC_KS_PASS) {
+        throw 'OPENAPPCC_KS_PASS environment variable is required when bundling an existing assets/openappcc.p12'
+    }
+    $ksAlias = if ($env:OPENAPPCC_KS_ALIAS) { $env:OPENAPPCC_KS_ALIAS } else { 'clone' }
+    $ksPass = $env:OPENAPPCC_KS_PASS
+}
+
+# Separate APK release signing keystore (never placed inside assets/, gitignored by *.p12)
+$releaseKeystore = Join-Path $here 'release.p12'
+$relAlias = if ($env:RELEASE_KS_ALIAS) { $env:RELEASE_KS_ALIAS } else { 'release' }
+$relPass = $env:RELEASE_KS_PASS
+if (-not (Test-Path $releaseKeystore)) {
+    if (-not $relPass) {
         $bytes = New-Object byte[] 16
         [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-        $ksPass = [System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+        $relPass = [System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
     }
-    Write-Host '== generating openappcc.p12 keystore'
-    & $keytool -genkeypair -keystore $keystore -storetype PKCS12 -storepass $ksPass `
-        -alias $ksAlias -keypass $ksPass -keyalg RSA -keysize 2048 -validity 10000 `
-        -dname 'CN=openappcc-clone,O=openappcc,C=US' | Out-Null
+    Write-Host '== generating release.p12 keystore (outside assets/)'
+    & $keytool -genkeypair -keystore $releaseKeystore -storetype PKCS12 -storepass $relPass `
+        -alias $relAlias -keypass $relPass -keyalg RSA -keysize 2048 -validity 10000 `
+        -dname 'CN=openappcc-release,O=openappcc,C=US' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
-} elseif (-not $ksPass) {
-    throw 'OPENAPPCC_KS_PASS environment variable is required when reusing an existing assets/openappcc.p12'
+} elseif (-not $relPass) {
+    throw 'RELEASE_KS_PASS environment variable is required when reusing an existing release.p12'
 }
 
 $build = Join-Path $here 'build'
@@ -157,8 +171,8 @@ if (& $do 'package') {
 if (& $do 'sign') {
     Write-Host '== sign'
     $outApk = Join-Path $here 'openappcc-release.apk'
-    Run $apksigner @('sign', '--ks', $keystore, '--ks-key-alias', $ksAlias,
-        '--ks-pass', "pass:$ksPass", '--key-pass', "pass:$ksPass",
+    Run $apksigner @('sign', '--ks', $releaseKeystore, '--ks-key-alias', $relAlias,
+        '--ks-pass', "pass:$relPass", '--key-pass', "pass:$relPass",
         '--v1-signing-enabled', 'true', '--v2-signing-enabled', 'true', '--v3-signing-enabled', 'true',
         '--out', $outApk, "$build\aligned.apk") 'apksigner-sign'
     Write-Host '== verify'

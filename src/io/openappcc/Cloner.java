@@ -41,6 +41,11 @@ public final class Cloner {
     static final String ANDROID_NS = Axml.ANDROID_NS;
     private static final String SAME_LEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789_";
     private static final String CLONE_KEYS_DIR = "clone_keys";
+    private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
+    private static final String MASTER_KEY_ALIAS = "io.openappcc.clone_keys.master.v1";
+    private static final byte[] VAULT_PLAIN_MAGIC = {'O', 'A', 'V', '1'};
+    private static final byte[] VAULT_ENC_MAGIC = {'O', 'A', 'E', '1'};
+    private static final String DEFAULT_SIGNER_NAME = "clone";
     private static final Object KEY_RING_LOCK = new Object();
 
     public static final class KeyPasswordRequiredException extends Exception {
@@ -68,6 +73,20 @@ public final class Cloner {
             this.cert = cert;
             this.certBytes = certBytes;
             this.sha256Hex = sha256Hex;
+        }
+    }
+
+    static final class RawKeyRecord {
+        final byte[] p12Bytes;
+        final String alias;
+        final String pass;
+        final KeyEntry entry;
+
+        RawKeyRecord(byte[] p12Bytes, String alias, String pass, KeyEntry entry) {
+            this.p12Bytes = p12Bytes;
+            this.alias = alias;
+            this.pass = pass;
+            this.entry = entry;
         }
     }
 
@@ -252,13 +271,322 @@ public final class Cloner {
     static Object[] loadKey(Context ctx) throws Exception {
         KeyStore ks = KeyStore.getInstance("PKCS12");
         char[] ksPass = SigningConfig.KS_PASS.toCharArray();
-        try (InputStream in = ctx.getAssets().open(KS_ASSET)) {
-            ks.load(in, ksPass);
+        try {
+            try (InputStream in = ctx.getAssets().open(KS_ASSET)) {
+                ks.load(in, ksPass);
+            }
+            String alias = SigningConfig.KS_ALIAS;
+            if (alias == null || alias.isEmpty() || !ks.isKeyEntry(alias)) {
+                alias = DEFAULT_SIGNER_NAME;
+            }
+            PrivateKey key = (PrivateKey) ks.getKey(alias, ksPass);
+            Certificate cert = ks.getCertificate(alias);
+            return new Object[]{key, cert, alias};
+        } finally {
+            Arrays.fill(ksPass, '\0');
         }
-        PrivateKey key = (PrivateKey) ks.getKey(SigningConfig.KS_ALIAS, ksPass);
-        Certificate cert = ks.getCertificate(SigningConfig.KS_ALIAS);
-        Arrays.fill(ksPass, '\0');
-        return new Object[]{key, cert};
+    }
+
+    private static javax.crypto.SecretKey generateMasterKey(boolean strongBox) throws Exception {
+        javax.crypto.KeyGenerator kg = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
+        android.security.keystore.KeyGenParameterSpec.Builder b =
+                new android.security.keystore.KeyGenParameterSpec.Builder(
+                        MASTER_KEY_ALIAS,
+                        android.security.keystore.KeyProperties.PURPOSE_ENCRYPT
+                                | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .setRandomizedEncryptionRequired(true);
+        if (strongBox) {
+            b.setIsStrongBoxBacked(true);
+        }
+        kg.init(b.build());
+        return kg.generateKey();
+    }
+
+    private static javax.crypto.SecretKey getOrCreateVaultMasterKey() {
+        try {
+            KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
+            ks.load(null);
+            if (ks.containsAlias(MASTER_KEY_ALIAS)) {
+                java.security.Key k = ks.getKey(MASTER_KEY_ALIAS, null);
+                if (k instanceof javax.crypto.SecretKey) {
+                    return (javax.crypto.SecretKey) k;
+                }
+            }
+            try {
+                return generateMasterKey(true);
+            } catch (Throwable ignored) {
+                return generateMasterKey(false);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static boolean isKeyRingHardwareProtected() {
+        return getOrCreateVaultMasterKey() != null;
+    }
+
+    static byte[] sealVaultBytes(javax.crypto.SecretKey masterKey, String baseName,
+                                 byte[] p12Bytes, String alias, String pass) throws Exception {
+        byte[] aliasBytes = (alias != null ? alias : "").getBytes(StandardCharsets.UTF_8);
+        byte[] passBytes = (pass != null ? pass : "").getBytes(StandardCharsets.UTF_8);
+        if (aliasBytes.length > 65535 || passBytes.length > 65535) {
+            throw new IllegalArgumentException("Vault metadata field too long");
+        }
+        ByteArrayOutputStream plainOut = new ByteArrayOutputStream(12 + aliasBytes.length + passBytes.length + p12Bytes.length);
+        java.io.DataOutputStream dos = new java.io.DataOutputStream(plainOut);
+        dos.write(VAULT_PLAIN_MAGIC);
+        dos.writeShort(aliasBytes.length);
+        dos.write(aliasBytes);
+        dos.writeShort(passBytes.length);
+        dos.write(passBytes);
+        dos.writeInt(p12Bytes.length);
+        dos.write(p12Bytes);
+        dos.flush();
+        byte[] plain = plainOut.toByteArray();
+        try {
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, masterKey);
+            cipher.updateAAD(baseName.getBytes(StandardCharsets.UTF_8));
+            byte[] iv = cipher.getIV();
+            if (iv == null || iv.length < 12 || iv.length > 32) {
+                throw new IllegalStateException("Unexpected GCM IV length");
+            }
+            byte[] ct = cipher.doFinal(plain);
+            ByteArrayOutputStream out = new ByteArrayOutputStream(5 + iv.length + ct.length);
+            out.write(VAULT_ENC_MAGIC);
+            out.write(iv.length);
+            out.write(iv);
+            out.write(ct);
+            return out.toByteArray();
+        } finally {
+            Arrays.fill(plain, (byte) 0);
+            Arrays.fill(passBytes, (byte) 0);
+        }
+    }
+
+    static RawKeyRecord openVaultBytes(javax.crypto.SecretKey masterKey, String baseName, byte[] encBytes) throws Exception {
+        if (encBytes == null || encBytes.length < 5 + 12 + 16) {
+            throw new IllegalStateException("Vault file truncated");
+        }
+        for (int i = 0; i < VAULT_ENC_MAGIC.length; i++) {
+            if (encBytes[i] != VAULT_ENC_MAGIC[i]) {
+                throw new IllegalStateException("Invalid vault header");
+            }
+        }
+        int ivLen = encBytes[4] & 0xff;
+        if (ivLen < 12 || ivLen > 32 || 5 + ivLen + 16 > encBytes.length) {
+            throw new IllegalStateException("Invalid vault IV");
+        }
+        byte[] iv = Arrays.copyOfRange(encBytes, 5, 5 + ivLen);
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, masterKey, new javax.crypto.spec.GCMParameterSpec(128, iv));
+        cipher.updateAAD(baseName.getBytes(StandardCharsets.UTF_8));
+        byte[] plain = cipher.doFinal(encBytes, 5 + ivLen, encBytes.length - 5 - ivLen);
+        try {
+            if (plain.length < 12) throw new IllegalStateException("Vault payload truncated");
+            for (int i = 0; i < VAULT_PLAIN_MAGIC.length; i++) {
+                if (plain[i] != VAULT_PLAIN_MAGIC[i]) {
+                    throw new IllegalStateException("Invalid vault payload magic");
+                }
+            }
+            java.io.DataInputStream dis = new java.io.DataInputStream(
+                    new java.io.ByteArrayInputStream(plain, 4, plain.length - 4));
+            int aliasLen = dis.readUnsignedShort();
+            byte[] aliasBytes = new byte[aliasLen];
+            dis.readFully(aliasBytes);
+            int passLen = dis.readUnsignedShort();
+            byte[] passBytes = new byte[passLen];
+            dis.readFully(passBytes);
+            int p12Len = dis.readInt();
+            if (p12Len < 0 || p12Len > plain.length) {
+                throw new IllegalStateException("Invalid vault keystore length");
+            }
+            byte[] p12Bytes = new byte[p12Len];
+            dis.readFully(p12Bytes);
+            String alias = new String(aliasBytes, StandardCharsets.UTF_8);
+            String pass = new String(passBytes, StandardCharsets.UTF_8);
+            Arrays.fill(passBytes, (byte) 0);
+            KeyEntry entry = loadKeyEntry(p12Bytes, alias, pass);
+            if (entry == null) throw new IllegalStateException("Corrupt vault keystore entry");
+            return new RawKeyRecord(p12Bytes, entry.alias, pass, entry);
+        } finally {
+            Arrays.fill(plain, (byte) 0);
+        }
+    }
+
+    private static void secureDelete(File f) {
+        if (f == null || !f.isFile()) return;
+        try {
+            long remaining = Math.min(f.length(), 65536L);
+            if (remaining > 0) {
+                byte[] zeros = new byte[(int) Math.min(remaining, 4096L)];
+                try (FileOutputStream fos = new FileOutputStream(f)) {
+                    while (remaining > 0) {
+                        int n = (int) Math.min(remaining, zeros.length);
+                        fos.write(zeros, 0, n);
+                        remaining -= n;
+                    }
+                    fos.getFD().sync();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        f.delete();
+    }
+
+    private static byte[] derLen(int len) {
+        if (len < 0x80) return new byte[]{(byte) len};
+        ByteArrayOutputStream out = new ByteArrayOutputStream(5);
+        int tmp = len;
+        byte[] buf = new byte[4];
+        int n = 0;
+        while (tmp > 0) {
+            buf[n++] = (byte) (tmp & 0xff);
+            tmp >>>= 8;
+        }
+        out.write(0x80 | n);
+        for (int i = n - 1; i >= 0; i--) out.write(buf[i]);
+        return out.toByteArray();
+    }
+
+    private static byte[] derWrap(int tag, byte[] content) {
+        byte[] lenBytes = derLen(content.length);
+        byte[] out = new byte[1 + lenBytes.length + content.length];
+        out[0] = (byte) tag;
+        System.arraycopy(lenBytes, 0, out, 1, lenBytes.length);
+        System.arraycopy(content, 0, out, 1 + lenBytes.length, content.length);
+        return out;
+    }
+
+    private static byte[] derConcat(byte[]... parts) {
+        int total = 0;
+        for (byte[] p : parts) total += p.length;
+        byte[] out = new byte[total];
+        int pos = 0;
+        for (byte[] p : parts) {
+            System.arraycopy(p, 0, out, pos, p.length);
+            pos += p.length;
+        }
+        return out;
+    }
+
+    private static byte[] derSeq(byte[]... parts) {
+        return derWrap(0x30, derConcat(parts));
+    }
+
+    private static byte[] derSet(byte[]... parts) {
+        return derWrap(0x31, derConcat(parts));
+    }
+
+    private static byte[] derOid(byte[] oidBytes) {
+        return derWrap(0x06, oidBytes);
+    }
+
+    private static byte[] derInt(java.math.BigInteger v) {
+        return derWrap(0x02, v.toByteArray());
+    }
+
+    private static byte[] derBitString(byte[] data) {
+        byte[] content = new byte[data.length + 1];
+        content[0] = 0x00;
+        System.arraycopy(data, 0, content, 1, data.length);
+        return derWrap(0x03, content);
+    }
+
+    private static byte[] derUtf8(String s) {
+        return derWrap(0x0c, s.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static byte[] derTime(long millis) {
+        java.util.Calendar cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+        cal.setTimeInMillis(millis);
+        int year = cal.get(java.util.Calendar.YEAR);
+        int mon = cal.get(java.util.Calendar.MONTH) + 1;
+        int day = cal.get(java.util.Calendar.DAY_OF_MONTH);
+        int hr = cal.get(java.util.Calendar.HOUR_OF_DAY);
+        int min = cal.get(java.util.Calendar.MINUTE);
+        int sec = cal.get(java.util.Calendar.SECOND);
+        if (year < 2050) {
+            String ts = String.format(Locale.US, "%02d%02d%02d%02d%02d%02dZ",
+                    year % 100, mon, day, hr, min, sec);
+            return derWrap(0x17, ts.getBytes(StandardCharsets.US_ASCII));
+        }
+        String ts = String.format(Locale.US, "%04d%02d%02d%02d%02d%02dZ",
+                year, mon, day, hr, min, sec);
+        return derWrap(0x18, ts.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    static RawKeyRecord generateDeviceKeyPairP12() throws Exception {
+        java.security.SecureRandom rng = new java.security.SecureRandom();
+        java.security.KeyPairGenerator kpg = java.security.KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(2048, rng);
+        java.security.KeyPair kp = kpg.generateKeyPair();
+
+        byte[] idBytes = new byte[4];
+        rng.nextBytes(idBytes);
+        StringBuilder idHex = new StringBuilder(8);
+        for (byte b : idBytes) idHex.append(String.format(Locale.US, "%02x", b & 0xff));
+
+        byte[] version = derWrap(0xa0, derInt(java.math.BigInteger.valueOf(2)));
+        byte[] serial = derInt(new java.math.BigInteger(127, rng).setBit(126));
+        byte[] sha256RsaAlg = derSeq(
+                derOid(new byte[]{0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 0x01, 0x01, 0x0b}),
+                new byte[]{0x05, 0x00});
+        byte[] dn = derSeq(
+                derSet(derSeq(derOid(new byte[]{0x55, 0x04, 0x03}), derUtf8("openappcc-device-" + idHex))),
+                derSet(derSeq(derOid(new byte[]{0x55, 0x04, 0x0a}), derUtf8("openappcc"))));
+        long now = System.currentTimeMillis();
+        byte[] validity = derSeq(
+                derTime(now - 86_400_000L),
+                derTime(now + 30L * 365L * 86_400_000L));
+        byte[] spki = kp.getPublic().getEncoded();
+        byte[] basicConstraints = derSeq(
+                derOid(new byte[]{0x55, 0x1d, 0x13}),
+                new byte[]{0x01, 0x01, (byte) 0xff},
+                derWrap(0x04, derSeq()));
+        byte[] keyUsage = derSeq(
+                derOid(new byte[]{0x55, 0x1d, 0x0f}),
+                new byte[]{0x01, 0x01, (byte) 0xff},
+                derWrap(0x04, new byte[]{0x03, 0x02, 0x07, (byte) 0x80}));
+        byte[] extensions = derWrap(0xa3, derSeq(basicConstraints, keyUsage));
+        byte[] tbs = derSeq(version, serial, sha256RsaAlg, dn, validity, dn, spki, extensions);
+
+        java.security.Signature sig = java.security.Signature.getInstance("SHA256withRSA");
+        sig.initSign(kp.getPrivate());
+        sig.update(tbs);
+        byte[] sigBytes = sig.sign();
+        byte[] certDer = derSeq(tbs, sha256RsaAlg, derBitString(sigBytes));
+
+        java.security.cert.CertificateFactory cf = java.security.cert.CertificateFactory.getInstance("X.509");
+        X509Certificate cert = (X509Certificate) cf.generateCertificate(new java.io.ByteArrayInputStream(certDer));
+        cert.verify(kp.getPublic());
+
+        byte[] pwRaw = new byte[16];
+        rng.nextBytes(pwRaw);
+        StringBuilder pwSb = new StringBuilder(32);
+        for (byte b : pwRaw) pwSb.append(String.format(Locale.US, "%02x", b & 0xff));
+        String randomPass = pwSb.toString();
+        char[] pwChars = randomPass.toCharArray();
+        byte[] p12Bytes;
+        try {
+            KeyStore ks = KeyStore.getInstance("PKCS12");
+            ks.load(null, null);
+            ks.setKeyEntry(DEFAULT_SIGNER_NAME, kp.getPrivate(), pwChars, new Certificate[]{cert});
+            ByteArrayOutputStream p12Out = new ByteArrayOutputStream();
+            ks.store(p12Out, pwChars);
+            p12Bytes = p12Out.toByteArray();
+        } finally {
+            Arrays.fill(pwChars, '\0');
+            Arrays.fill(pwRaw, (byte) 0);
+        }
+        byte[] certBytes = cert.getEncoded();
+        KeyEntry entry = new KeyEntry(DEFAULT_SIGNER_NAME, kp.getPrivate(), cert, certBytes, sha256Hex(certBytes));
+        return new RawKeyRecord(p12Bytes, DEFAULT_SIGNER_NAME, randomPass, entry);
     }
 
     private static File cloneKeysDir(Context ctx) {
@@ -295,13 +623,67 @@ public final class Cloner {
     }
 
     private static void saveKeyFiles(File dir, String baseName, byte[] p12Bytes, String alias, String pass) throws Exception {
+        File legacyP12 = new File(dir, baseName + ".p12");
+        File legacyProp = new File(dir, baseName + ".properties");
+        javax.crypto.SecretKey mk = getOrCreateVaultMasterKey();
+        if (mk != null) {
+            byte[] sealed = sealVaultBytes(mk, baseName, p12Bytes, alias, pass);
+            File vaultFile = new File(dir, baseName + ".vault");
+            atomicWriteBytes(vaultFile, sealed);
+            // Verify round-trip before removing any legacy plaintext files.
+            if (openVaultBytes(mk, baseName, readFileBytes(vaultFile)) == null) {
+                throw new IllegalStateException("Vault verification failed for " + baseName);
+            }
+            secureDelete(legacyP12);
+            secureDelete(legacyProp);
+            return;
+        }
         java.util.Properties props = new java.util.Properties();
         props.setProperty("alias", alias != null ? alias : "");
         props.setProperty("pass", pass != null ? pass : "");
         ByteArrayOutputStream propOut = new ByteArrayOutputStream();
         props.store(propOut, null);
-        atomicWriteBytes(new File(dir, baseName + ".p12"), p12Bytes);
-        atomicWriteBytes(new File(dir, baseName + ".properties"), propOut.toByteArray());
+        atomicWriteBytes(legacyP12, p12Bytes);
+        atomicWriteBytes(legacyProp, propOut.toByteArray());
+    }
+
+    private static RawKeyRecord loadRawKeyRecord(File dir, String baseName) {
+        File vaultFile = new File(dir, baseName + ".vault");
+        File legacyP12 = new File(dir, baseName + ".p12");
+        File legacyProp = new File(dir, baseName + ".properties");
+        if (vaultFile.isFile()) {
+            try {
+                javax.crypto.SecretKey mk = getOrCreateVaultMasterKey();
+                if (mk != null) {
+                    RawKeyRecord rec = openVaultBytes(mk, baseName, readFileBytes(vaultFile));
+                    secureDelete(legacyP12);
+                    secureDelete(legacyProp);
+                    return rec;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!legacyP12.isFile() || !legacyProp.isFile()) return null;
+        try {
+            byte[] p12Bytes = readFileBytes(legacyP12);
+            java.util.Properties props = new java.util.Properties();
+            try (FileInputStream fis = new FileInputStream(legacyProp)) {
+                props.load(fis);
+            }
+            String alias = props.getProperty("alias", "");
+            String pass = props.getProperty("pass", "");
+            KeyEntry entry = loadKeyEntry(p12Bytes, alias, pass);
+            if (entry == null) return null;
+            if (getOrCreateVaultMasterKey() != null) {
+                try {
+                    saveKeyFiles(dir, baseName, p12Bytes, entry.alias, pass);
+                } catch (Throwable ignored) {
+                }
+            }
+            return new RawKeyRecord(p12Bytes, entry.alias, pass, entry);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static byte[] readFileBytes(File f) throws Exception {
@@ -353,6 +735,7 @@ public final class Cloner {
     }
 
     private static KeyEntry loadBundledKeyEntry(Context ctx) {
+        if (SigningConfig.KS_PASS == null || SigningConfig.KS_PASS.isEmpty()) return null;
         try {
             byte[] p12Bytes;
             try (InputStream in = ctx.getAssets().open(KS_ASSET)) {
@@ -368,16 +751,23 @@ public final class Cloner {
         synchronized (KEY_RING_LOCK) {
             try {
                 File dir = cloneKeysDir(ctx);
-                File p12 = new File(dir, "primary.p12");
-                File prop = new File(dir, "primary.properties");
-                if (loadKeyFromFiles(p12, prop) != null) return;
-                byte[] bundled;
-                try (InputStream in = ctx.getAssets().open(KS_ASSET)) {
-                    bundled = readAll(in);
+                if (loadRawKeyRecord(dir, "primary") != null) return;
+                if (SigningConfig.KS_PASS != null && !SigningConfig.KS_PASS.isEmpty()) {
+                    try {
+                        byte[] bundled;
+                        try (InputStream in = ctx.getAssets().open(KS_ASSET)) {
+                            bundled = readAll(in);
+                        }
+                        KeyEntry be = loadKeyEntry(bundled, SigningConfig.KS_ALIAS, SigningConfig.KS_PASS);
+                        if (be != null) {
+                            saveKeyFiles(dir, "primary", bundled, be.alias, SigningConfig.KS_PASS);
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
-                if (loadKeyEntry(bundled, SigningConfig.KS_ALIAS, SigningConfig.KS_PASS) != null) {
-                    saveKeyFiles(dir, "primary", bundled, SigningConfig.KS_ALIAS, SigningConfig.KS_PASS);
-                }
+                RawKeyRecord generated = generateDeviceKeyPairP12();
+                saveKeyFiles(dir, "primary", generated.p12Bytes, generated.alias, generated.pass);
             } catch (Throwable ignored) {
             }
         }
@@ -388,19 +778,23 @@ public final class Cloner {
             ensurePrimaryKey(ctx);
             LinkedHashMap<String, KeyEntry> map = new LinkedHashMap<>();
             File dir = cloneKeysDir(ctx);
-            KeyEntry primary = loadKeyFromFiles(new File(dir, "primary.p12"), new File(dir, "primary.properties"));
-            if (primary != null) map.put(primary.sha256Hex, primary);
+            RawKeyRecord primaryRec = loadRawKeyRecord(dir, "primary");
+            if (primaryRec != null) map.put(primaryRec.entry.sha256Hex, primaryRec.entry);
             File[] files = dir.listFiles();
             if (files != null) {
-                Arrays.sort(files, (a, b) -> a.getName().compareTo(b.getName()));
+                java.util.TreeSet<String> ringBases = new java.util.TreeSet<>();
                 for (File f : files) {
                     String n = f.getName();
-                    if (n.startsWith("ring_") && n.endsWith(".p12")) {
-                        String base = n.substring(0, n.length() - 4);
-                        KeyEntry e = loadKeyFromFiles(f, new File(dir, base + ".properties"));
-                        if (e != null && !map.containsKey(e.sha256Hex)) {
-                            map.put(e.sha256Hex, e);
-                        }
+                    if (n.startsWith("ring_") && n.endsWith(".vault")) {
+                        ringBases.add(n.substring(0, n.length() - 6));
+                    } else if (n.startsWith("ring_") && n.endsWith(".p12")) {
+                        ringBases.add(n.substring(0, n.length() - 4));
+                    }
+                }
+                for (String base : ringBases) {
+                    RawKeyRecord rec = loadRawKeyRecord(dir, base);
+                    if (rec != null && !map.containsKey(rec.entry.sha256Hex)) {
+                        map.put(rec.entry.sha256Hex, rec.entry);
                     }
                 }
             }
@@ -455,6 +849,29 @@ public final class Cloner {
         return false;
     }
 
+    public static Set<String> findPackagesMissingKey(Context ctx, java.util.Collection<String> pkgs) {
+        Set<String> missing = new java.util.HashSet<>();
+        if (pkgs == null || pkgs.isEmpty()) return missing;
+        List<KeyEntry> keys = loadAllCandidateKeys(ctx);
+        for (String pkg : pkgs) {
+            if (pkg == null || pkg.isEmpty()) continue;
+            List<byte[]> installedCerts = installedCertsForPackage(ctx, pkg);
+            if (installedCerts.isEmpty()) continue;
+            boolean matched = false;
+            outer:
+            for (KeyEntry e : keys) {
+                for (byte[] ic : installedCerts) {
+                    if (Arrays.equals(e.certBytes, ic)) {
+                        matched = true;
+                        break outer;
+                    }
+                }
+            }
+            if (!matched) missing.add(pkg);
+        }
+        return missing;
+    }
+
     static String resolveTargetPackage(File srcApk, Options opts) {
         if (opts != null && opts.overridePackage != null && !opts.overridePackage.isEmpty()) {
             return opts.overridePackage;
@@ -487,12 +904,16 @@ public final class Cloner {
         ensurePrimaryKey(ctx);
         if (targetPkg != null && !targetPkg.isEmpty()) {
             KeyEntry match = findMatchingKeyEntry(ctx, targetPkg);
-            if (match != null) return new Object[]{match.key, match.cert};
+            if (match != null) {
+                String a = (match.alias != null && !match.alias.isEmpty()) ? match.alias : DEFAULT_SIGNER_NAME;
+                return new Object[]{match.key, match.cert, a};
+            }
         }
         List<KeyEntry> all = loadAllCandidateKeys(ctx);
         if (!all.isEmpty()) {
             KeyEntry primary = all.get(0);
-            return new Object[]{primary.key, primary.cert};
+            String a = (primary.alias != null && !primary.alias.isEmpty()) ? primary.alias : DEFAULT_SIGNER_NAME;
+            return new Object[]{primary.key, primary.cert, a};
         }
         return loadKey(ctx);
     }
@@ -593,22 +1014,11 @@ public final class Cloner {
                     break;
                 }
             }
-            File primP12 = new File(dir, "primary.p12");
-            File primProp = new File(dir, "primary.properties");
-            KeyEntry curPrimary = loadKeyFromFiles(primP12, primProp);
-            if (curPrimary != null && !curPrimary.sha256Hex.equals(imported.sha256Hex)) {
-                String oldBase = "ring_" + curPrimary.sha256Hex.substring(0, 16);
-                File oldP12 = new File(dir, oldBase + ".p12");
-                File oldProp = new File(dir, oldBase + ".properties");
-                if (!oldP12.isFile() || !oldProp.isFile()) {
-                    byte[] oldP12Bytes = readFileBytes(primP12);
-                    java.util.Properties oldProps = new java.util.Properties();
-                    try (FileInputStream fis = new FileInputStream(primProp)) {
-                        oldProps.load(fis);
-                    }
-                    saveKeyFiles(dir, oldBase, oldP12Bytes,
-                            oldProps.getProperty("alias", curPrimary.alias),
-                            oldProps.getProperty("pass", ""));
+            RawKeyRecord curPrimary = loadRawKeyRecord(dir, "primary");
+            if (curPrimary != null && !curPrimary.entry.sha256Hex.equals(imported.sha256Hex)) {
+                String oldBase = "ring_" + curPrimary.entry.sha256Hex.substring(0, 16);
+                if (loadRawKeyRecord(dir, oldBase) == null) {
+                    saveKeyFiles(dir, oldBase, curPrimary.p12Bytes, curPrimary.alias, curPrimary.pass);
                 }
             }
             saveKeyFiles(dir, "primary", p12Bytes, imported.alias, pass);
@@ -737,10 +1147,30 @@ public final class Cloner {
         int matched = 0;
         if (installedClonePkgs != null) {
             for (String pkg : installedClonePkgs) {
-                if (hasMatchingKeyForInstalledPackage(ctx, pkg)) matched++;
+                if (pkg == null || pkg.isEmpty()) {
+                    matched++;
+                    continue;
+                }
+                List<byte[]> installedCerts = installedCertsForPackage(ctx, pkg);
+                if (installedCerts.isEmpty()) {
+                    matched++;
+                    continue;
+                }
+                boolean found = false;
+                outer:
+                for (KeyEntry e : keys) {
+                    for (byte[] ic : installedCerts) {
+                        if (Arrays.equals(e.certBytes, ic)) {
+                            found = true;
+                            break outer;
+                        }
+                    }
+                }
+                if (found) matched++;
             }
         }
-        return "Primary key: " + primShort + " • " + keys.size() + " key(s) saved"
+        String protLabel = isKeyRingHardwareProtected() ? "Hardware-encrypted" : "Private storage";
+        return "Primary key: " + primShort + " • " + keys.size() + " key(s) • " + protLabel
                 + (total > 0 ? (" • Matches " + matched + "/" + total + " openappcc clone(s)") : "");
     }
 
@@ -909,9 +1339,11 @@ public final class Cloner {
             zf = null;
 
             Object[] ks = loadKeyForPackage(ctx, targetPkg);
+            String signerName = (ks.length >= 3 && ks[2] instanceof String && !((String) ks[2]).isEmpty())
+                    ? (String) ks[2] : DEFAULT_SIGNER_NAME;
             com.android.apksig.ApkSigner.SignerConfig sc =
                     new com.android.apksig.ApkSigner.SignerConfig.Builder(
-                            SigningConfig.KS_ALIAS, (PrivateKey) ks[0],
+                            signerName, (PrivateKey) ks[0],
                             Collections.singletonList((X509Certificate) ks[1])).build();
             new com.android.apksig.ApkSigner.Builder(Collections.singletonList(sc))
                     .setInputApk(unsignedTmp)
@@ -2335,6 +2767,8 @@ public final class Cloner {
 
     public static Result clone(Context ctx, File srcApk, File outFile, Options opts) throws Exception {
         Object[] ks = loadKeyForPackage(ctx, resolveTargetPackage(srcApk, opts));
+        String signerName = (ks.length >= 3 && ks[2] instanceof String && !((String) ks[2]).isEmpty())
+                ? (String) ks[2] : DEFAULT_SIGNER_NAME;
         if (opts != null && !opts.isSplit && (opts.managerCertSha256 == null || opts.managerCertSha256.isEmpty())) {
             opts.managerCertSha256 = ownCertSha256(ctx);
         }
@@ -2343,11 +2777,16 @@ public final class Cloner {
                 opts.hookDex = readAll(in);
             }
         }
-        return cloneWith(srcApk, outFile, (PrivateKey) ks[0], (X509Certificate) ks[1], opts);
+        return cloneWithAlias(srcApk, outFile, (PrivateKey) ks[0], (X509Certificate) ks[1], signerName, opts);
     }
 
     public static Result cloneWith(File srcApk, File outFile, PrivateKey key, X509Certificate cert, Options opts)
             throws Exception {
+        return cloneWithAlias(srcApk, outFile, key, cert, DEFAULT_SIGNER_NAME, opts);
+    }
+
+    private static Result cloneWithAlias(File srcApk, File outFile, PrivateKey key, X509Certificate cert,
+                                         String signerAlias, Options opts) throws Exception {
         if (opts == null) opts = new Options();
         Result result = new Result();
         Result.stage = "open zip";
@@ -3051,8 +3490,9 @@ public final class Cloner {
             dexFileSha1.clear();
 
             Result.stage = "sign";
+            String useSigner = (signerAlias != null && !signerAlias.isEmpty()) ? signerAlias : DEFAULT_SIGNER_NAME;
             com.android.apksig.ApkSigner.SignerConfig signerConfig =
-                    new com.android.apksig.ApkSigner.SignerConfig.Builder(SigningConfig.KS_ALIAS, key, Collections.singletonList(cert))
+                    new com.android.apksig.ApkSigner.SignerConfig.Builder(useSigner, key, Collections.singletonList(cert))
                             .build();
             new com.android.apksig.ApkSigner.Builder(Collections.singletonList(signerConfig))
                     .setInputApk(unsignedFile)

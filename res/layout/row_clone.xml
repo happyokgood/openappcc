@@ -94,6 +94,23 @@
                 android:textSize="11sp" />
 
             <TextView
+                android:id="@+id/cloneKeyPill"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_warn_pill"
+                android:contentDescription="Signing key change needed for in-place upgrade"
+                android:paddingStart="7dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="7dp"
+                android:paddingBottom="2dp"
+                android:text="KEY CHANGE"
+                android:textColor="@color/warn_fg"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/cloneNote"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
