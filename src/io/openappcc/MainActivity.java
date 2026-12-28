@@ -518,7 +518,7 @@ public class MainActivity extends Activity {
     }
 
     private void setupSettings() {
-        String ver = "1.7.2";
+        String ver = "1.7.3";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) ver = pi.versionName;
@@ -1126,10 +1126,16 @@ public class MainActivity extends Activity {
         cloneSelectedBtn.setText(cnt > 0 ? ("Clone " + cnt + " Selected") : getString(R.string.clone_selected));
     }
 
-    private boolean isCloneUpgradable(CloneRow c) {
+    private boolean isCloneVersionOutdated(CloneRow c) {
         if (c == null || c.origPkg == null || c.versionCode <= 0) return false;
         AppRow orig = allAppsByPkg.get(c.origPkg);
         return orig != null && orig.versionCode > c.versionCode;
+    }
+
+    private boolean isCloneUpgradable(CloneRow c) {
+        if (c == null) return false;
+        if (isCloneVersionOutdated(c)) return true;
+        return !c.isOtherTool && c.needsKeyChange;
     }
 
     private void applyClonesFilter() {
@@ -1172,15 +1178,15 @@ public class MainActivity extends Activity {
             upgradeAllBanner.setVisibility(showBanner ? View.VISIBLE : View.GONE);
             if (showBanner) {
                 upgradeAllTitle.setText(upgradableOpenCount == 1
-                        ? "1 openappcc clone has an update ready"
-                        : upgradableOpenCount + " openappcc clones have updates ready");
+                        ? "1 openappcc clone ready to upgrade"
+                        : upgradableOpenCount + " openappcc clones ready to upgrade");
                 clonesUpgradeAllBtn.setText("Upgrade All (" + upgradableOpenCount + ")");
             }
         }
         clonesEmptyView.setText(!clonesSearchQuery.isEmpty()
                 ? "No clones match \"" + clonesSearchQuery + "\"."
                 : (clonesFilter == 3
-                        ? "All clones are up to date.\nClones appear here when the original app has a newer version installed."
+                        ? "All clones are up to date.\nClones appear here when a newer app version is installed or a signing key change is needed."
                         : (clonesFilter == 1
                                 ? "No other-tool clones detected."
                                 : "No openappcc clones installed yet.\nTap any app on the Installed tab to customize and clone it.")));
@@ -2633,7 +2639,7 @@ public class MainActivity extends Activity {
                 for (CloneRow c : cloneRows) {
                     c.needsKeyChange = !c.isOtherTool && missing.contains(c.pkg);
                 }
-                if (clonesAdapter != null) clonesAdapter.notifyDataSetChanged();
+                if (clonesAdapter != null) applyClonesFilter();
             });
         });
     }
@@ -4476,10 +4482,17 @@ public class MainActivity extends Activity {
         for (int i = 0; i < shown; i++) {
             CloneRow c = targets.get(i);
             AppRow orig = allAppsByPkg.get(c.origPkg);
-            preview.append("• ").append(c.label)
-                    .append(" (v").append(c.versionName)
-                    .append(" → v").append(orig != null ? orig.versionName : "?")
-                    .append(")\n");
+            if (isCloneVersionOutdated(c) && orig != null) {
+                preview.append("• ").append(c.label)
+                        .append(" (v").append(c.versionName)
+                        .append(" → v").append(orig.versionName)
+                        .append(c.needsKeyChange ? ", key change" : "")
+                        .append(")\n");
+            } else {
+                preview.append("• ").append(c.label)
+                        .append(" (v").append(c.versionName)
+                        .append(", key change)\n");
+            }
         }
         if (targets.size() > shown) {
             preview.append("• …and ").append(targets.size() - shown).append(" more");
@@ -4553,6 +4566,17 @@ public class MainActivity extends Activity {
                 });
                 try {
                     AppRow origApp = cr.origPkg != null ? allAppsByPkg.get(cr.origPkg) : null;
+                    if (origApp == null && cr.sourceDir != null && new File(cr.sourceDir).isFile()) {
+                        origApp = new AppRow();
+                        origApp.pkg = cr.origPkg != null && !"(unknown)".equals(cr.origPkg) ? cr.origPkg : cr.pkg;
+                        origApp.label = stripCloneSuffix(cr.label, cr.cloneNum);
+                        origApp.sourceDir = cr.sourceDir;
+                        origApp.splitDirs = cr.splitDirs;
+                        origApp.versionName = cr.versionName;
+                        origApp.versionCode = cr.versionCode;
+                        origApp.icon = cr.icon;
+                        origApp.highestCloneNum = cr.cloneNum;
+                    }
                     if (origApp == null) throw new IllegalStateException("Original app not installed: " + cr.origPkg);
                     Cloner.Options opts = loadAppOptions(cr.pkg, origApp.pkg);
                     opts.cloneNumber = cr.cloneNum;
@@ -4726,12 +4750,13 @@ public class MainActivity extends Activity {
 
             vh.pkg.setText(cr.pkg);
             AppRow origApp = cr.origPkg != null ? allAppsByPkg.get(cr.origPkg) : null;
-            boolean hasUpdate = isCloneUpgradable(cr);
-            vh.updatePill.setVisibility(hasUpdate ? View.VISIBLE : View.GONE);
+            boolean hasVersionUpdate = isCloneVersionOutdated(cr);
             boolean showKeyChange = !cr.isOtherTool && cr.needsKeyChange;
+            boolean canUpgrade = hasVersionUpdate || showKeyChange;
+            vh.updatePill.setVisibility(hasVersionUpdate ? View.VISIBLE : View.GONE);
             vh.keyPill.setVisibility(showKeyChange ? View.VISIBLE : View.GONE);
             if (showKeyChange) {
-                vh.keyPill.setText(hasUpdate ? "KEY CHANGE \u2022 Import old key" : "KEY CHANGE");
+                vh.keyPill.setText("KEY CHANGE \u2022 Import old key");
                 vh.keyPill.setOnClickListener(v -> new AlertDialog.Builder(MainActivity.this)
                         .setTitle("Signing Key Change Needed")
                         .setMessage(cr.label + " was built with an older openappcc signing key that is not in your key ring.\n\n"
@@ -4744,14 +4769,18 @@ public class MainActivity extends Activity {
                 vh.keyPill.setOnClickListener(null);
             }
             if (cr.isOtherTool) {
-                if (hasUpdate) {
+                if (hasVersionUpdate && origApp != null) {
                     vh.orig.setText("Other Tool • From: " + cr.origPkg + " • Upgrade v" + cr.versionName + " -> v" + origApp.versionName);
                 } else {
                     vh.orig.setText("Other Tool • From: " + cr.origPkg
                             + (cr.versionName != null && !cr.versionName.isEmpty() ? " (v" + cr.versionName + ")" : ""));
                 }
-            } else if (hasUpdate) {
+            } else if (hasVersionUpdate && origApp != null) {
                 vh.orig.setText("From: " + cr.origPkg + " • Update v" + cr.versionName + " -> v" + origApp.versionName);
+            } else if (showKeyChange) {
+                vh.orig.setText("From: " + cr.origPkg
+                        + (cr.versionName != null && !cr.versionName.isEmpty() ? " (v" + cr.versionName + ")" : "")
+                        + " • Key change");
             } else {
                 vh.orig.setText("From: " + cr.origPkg + (cr.versionName != null && !cr.versionName.isEmpty() ? " (v" + cr.versionName + ")" : ""));
             }
@@ -4772,7 +4801,7 @@ public class MainActivity extends Activity {
             });
             final AppRow matchedOrig = origApp;
             if (cr.isOtherTool) {
-                if (hasUpdate) {
+                if (hasVersionUpdate) {
                     vh.btnUpdate.setVisibility(View.VISIBLE);
                     vh.btnUpdate.setText("Upgrade");
                     vh.btnUpdate.setOnClickListener(v -> startUpgradeForOtherTool(cr, null));
@@ -4785,7 +4814,7 @@ public class MainActivity extends Activity {
                     vh.btnEdit.setOnClickListener(v -> startUpgradeForOtherTool(cr, null));
                 }
             } else {
-                vh.btnUpdate.setVisibility(hasUpdate ? View.VISIBLE : View.GONE);
+                vh.btnUpdate.setVisibility(canUpgrade ? View.VISIBLE : View.GONE);
                 vh.btnUpdate.setText("Upgrade");
                 vh.btnUpdate.setOnClickListener(v -> {
                     if (matchedOrig != null) {
@@ -4810,7 +4839,7 @@ public class MainActivity extends Activity {
                 menu.getMenu().add(0, 1, 0, cr.isOtherTool ? "Migrate Data" : "Data (Export / Import)");
                 if (!cr.isOtherTool) menu.getMenu().add(0, 2, 1, "Crash Log");
                 menu.getMenu().add(0, 3, 2, "APK Doctor");
-                if (!hasUpdate) menu.getMenu().add(0, 5, 3, "Update from APK\u2026");
+                if (!hasVersionUpdate) menu.getMenu().add(0, 5, 3, "Update from APK\u2026");
                 menu.getMenu().add(0, 4, 4, "Uninstall");
                 menu.setOnMenuItemClickListener(item -> {
                     int id = item.getItemId();
