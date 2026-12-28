@@ -21,6 +21,7 @@ public final class Axml {
     public static final Map<String, Long> ATTR_ID = new HashMap<>();
     static {
         ATTR_ID.put("label", 0x01010001L);
+        ATTR_ID.put("icon", 0x01010002L);
         ATTR_ID.put("name", 0x01010003L);
         ATTR_ID.put("permission", 0x01010006L);
         ATTR_ID.put("enabled", 0x0101000EL);
@@ -34,7 +35,9 @@ public final class Axml {
         ATTR_ID.put("grantUriPermissions", 0x0101001BL);
         ATTR_ID.put("screenOrientation", 0x0101001EL);
         ATTR_ID.put("configChanges", 0x0101001FL);
+        ATTR_ID.put("targetPackage", 0x01010021L);
         ATTR_ID.put("value", 0x01010024L);
+        ATTR_ID.put("targetClass", 0x0101002FL);
         ATTR_ID.put("versionCode", 0x0101021BL);
         ATTR_ID.put("versionName", 0x0101021CL);
         ATTR_ID.put("targetSdkVersion", 0x01010270L);
@@ -44,11 +47,14 @@ public final class Axml {
         ATTR_ID.put("largeHeap", 0x0101035AL);
         ATTR_ID.put("supportsRtl", 0x010103AFL);
         ATTR_ID.put("showOnLockScreen", 0x010103C9L);
+        ATTR_ID.put("banner", 0x010103F2L);
         ATTR_ID.put("documentLaunchMode", 0x01010445L);
         ATTR_ID.put("usesCleartextTraffic", 0x010104ECL);
         ATTR_ID.put("extractNativeLibs", 0x010104EAL);
         ATTR_ID.put("resizeableActivity", 0x010104F6L);
         ATTR_ID.put("supportsPictureInPicture", 0x010104F7L);
+        ATTR_ID.put("networkSecurityConfig", 0x01010527L);
+        ATTR_ID.put("roundIcon", 0x0101052CL);
         ATTR_ID.put("turnScreenOn", 0x0101056AL);
     }
 
@@ -79,28 +85,57 @@ public final class Axml {
     static int i32(byte[] b, int p) { return (int) u32(b, p); }
 
     static List<String> readPool(byte[] b, int p) {
+        return readPool(b, p, b != null ? b.length : 0);
+    }
+
+    static List<String> readPool(byte[] b, int p, int chunkEnd) {
+        List<String> out = new ArrayList<>();
+        if (b == null || p < 0 || chunkEnd > b.length || p + 28 > chunkEnd) return out;
         long count = u32(b, p + 8);
+        long styleCount = u32(b, p + 12);
         long flags = u32(b, p + 16);
         long stringsStart = u32(b, p + 20);
+        long stylesStart = u32(b, p + 24);
+        long availOffs = (long) chunkEnd - (p + 28);
+        if (count < 0 || count * 4L > availOffs || count > Integer.MAX_VALUE) return out;
+        if (count > 0 && (stringsStart < 28L + count * 4L || (long) p + stringsStart > chunkEnd)) return out;
+        if (styleCount > 0 && stylesStart != 0 && (stylesStart < 28L + count * 4L || (long) p + stylesStart > chunkEnd)) {
+            return out;
+        }
+        long strLimit = chunkEnd;
         boolean utf8 = (flags & UTF8_FLAG) != 0;
-        List<String> out = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            int off = (int) (p + stringsStart + u32(b, p + 28 + i * 4));
+            long offLong = (long) p + stringsStart + u32(b, p + 28 + i * 4);
+            if (offLong < (long) p + stringsStart || offLong >= strLimit) {
+                out.add("");
+                continue;
+            }
+            int q = (int) offLong;
             if (utf8) {
-                int q = off;
+                if (q >= strLimit) { out.add(""); continue; }
                 int n = b[q++] & 0xff;
-                if ((n & 0x80) != 0) q++;
+                if ((n & 0x80) != 0) {
+                    if (q >= strLimit) { out.add(""); continue; }
+                    q++;
+                }
+                if (q >= strLimit) { out.add(""); continue; }
                 int len = b[q++] & 0xff;
-                if ((len & 0x80) != 0) len = ((len & 0x7f) << 8) | (b[q++] & 0xff);
+                if ((len & 0x80) != 0) {
+                    if (q >= strLimit) { out.add(""); continue; }
+                    len = ((len & 0x7f) << 8) | (b[q++] & 0xff);
+                }
+                if (len < 0 || q + len > strLimit) { out.add(""); continue; }
                 out.add(new String(b, q, len, StandardCharsets.UTF_8));
             } else {
-                int q = off;
+                if (q + 2 > strLimit) { out.add(""); continue; }
                 int n = u16(b, q);
                 q += 2;
                 if ((n & 0x8000) != 0) {
+                    if (q + 2 > strLimit) { out.add(""); continue; }
                     n = ((n & 0x7fff) << 16) | u16(b, q);
                     q += 2;
                 }
+                if (n < 0 || (long) n * 2L > strLimit - q) { out.add(""); continue; }
                 out.add(new String(b, q, n * 2, StandardCharsets.UTF_16LE));
             }
         }
@@ -113,22 +148,26 @@ public final class Axml {
     }
 
     public static Axml parse(byte[] b) {
-        if (b.length < 8 || u16(b, 0) != XML_TYPE) throw new IllegalArgumentException("not binary XML");
+        if (b == null || b.length < 8 || u16(b, 0) != XML_TYPE) throw new IllegalArgumentException("not binary XML");
         Axml ax = new Axml();
         int p = 8;
         while (p + 8 <= b.length) {
             int type = u16(b, p);
             int headerSize = u16(b, p + 2);
             long size = u32(b, p + 4);
-            if (size < 8 || p + size > b.length) break;
+            if (size < 8 || headerSize < 8 || headerSize > size || (long) p + size > b.length) break;
+            int chunkEnd = (int) (p + size);
             if (type == POOL) {
                 ax.strings.clear();
-                ax.strings.addAll(readPool(b, p));
+                ax.strings.addAll(readPool(b, p, chunkEnd));
             } else if (type == RESMAP) {
-                int n = (int) ((size - headerSize) / 4);
+                long nLong = (size - headerSize) / 4L;
+                if (nLong < 0 || nLong > Integer.MAX_VALUE || (long) p + headerSize + nLong * 4L > chunkEnd) break;
+                int n = (int) nLong;
                 ax.resMap = new long[n];
                 for (int i = 0; i < n; i++) ax.resMap[i] = u32(b, p + headerSize + i * 4);
             } else if (type == START_NS || type == END_NS) {
+                if (p + 24 > chunkEnd) break;
                 Node n = new Node();
                 n.kind = type;
                 n.line = i32(b, p + 8);
@@ -137,6 +176,7 @@ public final class Axml {
                 ax.nodes.add(n);
             } else if (type == START) {
                 int ext = p + headerSize;
+                if (p + 12 > chunkEnd || ext + 14 > chunkEnd) break;
                 int attrStart = u16(b, ext + 8);
                 int attrSize = u16(b, ext + 10);
                 int attrCount = u16(b, ext + 12);
@@ -145,23 +185,28 @@ public final class Axml {
                 n.line = i32(b, p + 8);
                 n.ns = ax.s(u32(b, ext));
                 n.name = ax.s(u32(b, ext + 4));
-                for (int i = 0; i < attrCount; i++) {
-                    int a = ext + attrStart + i * attrSize;
-                    Attr at = new Attr();
-                    at.ns = ax.s(u32(b, a));
-                    long nameIdx = u32(b, a + 4);
-                    at.name = ax.s(nameIdx);
-                    long raw = u32(b, a + 8);
-                    at.raw = raw == NO_ENTRY ? null : ax.s(raw);
-                    at.type = b[a + 15] & 0xff;
-                    at.data = i32(b, a + 16);
-                    if (at.raw == null && at.type == 0x03) at.raw = ax.s(at.data & 0xffffffffL);
-                    at.resId = (nameIdx >= 0 && nameIdx < ax.resMap.length) ? ax.resMap[(int) nameIdx] : 0L;
-                    n.attrs.add(at);
+                if (attrSize >= 20) {
+                    for (int i = 0; i < attrCount; i++) {
+                        long aLong = (long) ext + attrStart + (long) i * attrSize;
+                        if (aLong < ext || aLong + 20 > chunkEnd) break;
+                        int a = (int) aLong;
+                        Attr at = new Attr();
+                        at.ns = ax.s(u32(b, a));
+                        long nameIdx = u32(b, a + 4);
+                        at.name = ax.s(nameIdx);
+                        long raw = u32(b, a + 8);
+                        at.raw = raw == NO_ENTRY ? null : ax.s(raw);
+                        at.type = b[a + 15] & 0xff;
+                        at.data = i32(b, a + 16);
+                        if (at.raw == null && at.type == 0x03) at.raw = ax.s(at.data & 0xffffffffL);
+                        at.resId = (nameIdx >= 0 && nameIdx < ax.resMap.length) ? ax.resMap[(int) nameIdx] : 0L;
+                        n.attrs.add(at);
+                    }
                 }
                 ax.nodes.add(n);
             } else if (type == END) {
                 int ext = p + headerSize;
+                if (p + 12 > chunkEnd || ext + 8 > chunkEnd) break;
                 Node n = new Node();
                 n.kind = END;
                 n.line = i32(b, p + 8);
@@ -170,6 +215,7 @@ public final class Axml {
                 ax.nodes.add(n);
             } else if (type == TEXT) {
                 int ext = p + headerSize;
+                if (p + 12 > chunkEnd || ext + 12 > chunkEnd) break;
                 Node n = new Node();
                 n.kind = TEXT;
                 n.line = i32(b, p + 8);
@@ -178,7 +224,7 @@ public final class Axml {
                 n.data = i32(b, ext + 8);
                 ax.nodes.add(n);
             }
-            p += (int) size;
+            p = chunkEnd;
         }
         return ax;
     }
@@ -427,7 +473,28 @@ public final class Axml {
     }
 
     public static Attr attr(Node n, String name) {
-        for (Attr a : n.attrs) if (name.equals(a.name)) return a;
+        if (n == null || name == null) return null;
+        Attr plain = null;
+        Attr any = null;
+        for (Attr a : n.attrs) {
+            if (!name.equals(a.name)) continue;
+            if (ANDROID_NS.equals(a.ns)) return a;
+            if ((a.ns == null || a.ns.isEmpty()) && plain == null) plain = a;
+            if (any == null) any = a;
+        }
+        return plain != null ? plain : any;
+    }
+
+    public static Attr attr(Node n, String ns, String name) {
+        if (n == null || name == null) return null;
+        for (Attr a : n.attrs) {
+            if (!name.equals(a.name)) continue;
+            if (ns == null || ns.isEmpty()) {
+                if (a.ns == null || a.ns.isEmpty()) return a;
+            } else if (ns.equals(a.ns)) {
+                return a;
+            }
+        }
         return null;
     }
 
@@ -444,7 +511,7 @@ public final class Axml {
         a.raw = value;
         a.type = 0x03;
         a.data = 0;
-        if (a.resId == 0) {
+        if (a.resId == 0 && ANDROID_NS.equals(a.ns)) {
             Long rid = ATTR_ID.get(name);
             if (rid != null) a.resId = rid;
         }
@@ -464,7 +531,7 @@ public final class Axml {
         a.raw = value ? "true" : "false";
         a.type = 0x12;
         a.data = value ? -1 : 0;
-        if (a.resId == 0) {
+        if (a.resId == 0 && ANDROID_NS.equals(a.ns)) {
             Long rid = ATTR_ID.get(name);
             if (rid != null) a.resId = rid;
         }
@@ -484,7 +551,7 @@ public final class Axml {
         a.raw = null;
         a.type = 0x10;
         a.data = value;
-        if (a.resId == 0) {
+        if (a.resId == 0 && ANDROID_NS.equals(a.ns)) {
             Long rid = ATTR_ID.get(name);
             if (rid != null) a.resId = rid;
         }

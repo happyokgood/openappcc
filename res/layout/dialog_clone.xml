@@ -5,7 +5,7 @@
     android:background="@color/bg_page"
     android:orientation="vertical">
 
-    <!-- Pinned Header: Live Preview + Filter + Preset Strip -->
+    <!-- Pinned Header: Live Preview + Search + Presets / Active Only / Copy From -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -68,21 +68,41 @@
             </LinearLayout>
         </LinearLayout>
 
-        <EditText
-            android:id="@+id/dlgOptionFilter"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="38dp"
+            android:layout_height="40dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_search"
-            android:hint="Filter options (e.g. proxy, heap, badge, rtl)..."
-            android:imeOptions="actionDone"
-            android:inputType="textNoSuggestions"
-            android:maxLines="1"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:textColor="@color/text_primary"
-            android:textColorHint="@color/text_muted"
-            android:textSize="12sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/dlgOptionFilter"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
+                android:hint="Filter options (e.g. proxy, abi, badge, pin)..."
+                android:imeOptions="actionDone"
+                android:inputType="textNoSuggestions"
+                android:maxLines="1"
+                android:paddingStart="12dp"
+                android:paddingEnd="8dp"
+                android:textColor="@color/text_primary"
+                android:textColorHint="@color/text_muted"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/dlgOptionFilterClear"
+                android:layout_width="38dp"
+                android:layout_height="match_parent"
+                android:contentDescription="Clear option filter"
+                android:gravity="center"
+                android:text="&#215;"
+                android:textColor="@color/text_muted"
+                android:textSize="18sp"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <HorizontalScrollView
             android:layout_width="match_parent"
@@ -93,15 +113,51 @@
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/chipActiveOnly"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_chip_idle"
+                    android:contentDescription="Show only active modified options"
+                    android:gravity="center"
+                    android:minHeight="40dp"
+                    android:paddingStart="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="6dp"
+                    android:text="Active Only"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnCopyFrom"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:minHeight="40dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:text="Copy From&#8230;"
+                    android:textAllCaps="false"
+                    android:textColor="@color/accent_dark"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
                 <Button
                     android:id="@+id/btnApplySuggested"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
+                    android:layout_height="40dp"
                     android:layout_marginEnd="6dp"
                     android:background="@drawable/bg_btn_secondary"
+                    android:minHeight="40dp"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
                     android:text="Suggested"
@@ -114,9 +170,10 @@
                     android:id="@+id/btnPresetMinimal"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
+                    android:layout_height="40dp"
                     android:layout_marginEnd="6dp"
                     android:background="@drawable/bg_btn_secondary"
+                    android:minHeight="40dp"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
                     android:text="Minimal"
@@ -129,8 +186,9 @@
                     android:id="@+id/btnPresetPrivacy"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
+                    android:layout_height="40dp"
                     android:background="@drawable/bg_btn_secondary"
+                    android:minHeight="40dp"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
                     android:text="Privacy"
@@ -147,7 +205,7 @@
         android:layout_height="1dp"
         android:background="@color/border" />
 
-    <!-- Scrollable Options -->
+    <!-- Scrollable 6-Block Options -->
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -160,221 +218,354 @@
             android:orientation="vertical"
             android:padding="12dp">
 
-            <!-- Clone Number & Name -->
+            <!-- BLOCK 1: Clone Identity & Naming (Expanded by default) -->
             <LinearLayout
+                android:id="@+id/blkIdentityCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="12dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:paddingBottom="6dp"
-                    android:text="Clone Number &amp; Name"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                android:padding="10dp">
 
                 <LinearLayout
+                    android:id="@+id/blkIdentityHeader"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:background="@drawable/bg_block_header"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
                     android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
                     android:paddingBottom="8dp">
 
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="1. Clone Identity &amp; Naming"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:paddingTop="1dp"
+                            android:text="Clone #, name, package ID, version &amp; personal note"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
                     <TextView
-                        android:id="@+id/dlgChipNext"
+                        android:id="@+id/blkIdentityCount"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_chip_active"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="Next"
-                        android:textColor="@android:color/white"
-                        android:textSize="11sp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_count_pill"
+                        android:paddingStart="8dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="3dp"
+                        android:text="0 active"
+                        android:textColor="@color/count_pill_fg"
+                        android:textSize="10sp"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/dlgChip1"
-                        android:layout_width="wrap_content"
+                        android:id="@+id/blkIdentityChevron"
+                        android:layout_width="20dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_chip_idle"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="#1"
-                        android:textColor="@color/text_primary"
-                        android:textSize="11sp" />
-
-                    <TextView
-                        android:id="@+id/dlgChip2"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_chip_idle"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="#2"
-                        android:textColor="@color/text_primary"
-                        android:textSize="11sp" />
-
-                    <TextView
-                        android:id="@+id/dlgChip3"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_chip_idle"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="#3"
-                        android:textColor="@color/text_primary"
-                        android:textSize="11sp" />
-
-                    <TextView
-                        android:id="@+id/dlgChip13"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_chip_idle"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="1-3"
-                        android:textColor="@color/text_primary"
-                        android:textSize="11sp" />
+                        android:gravity="center"
+                        android:text="&#9662;"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="14sp" />
                 </LinearLayout>
-
-                <EditText
-                    android:id="@+id/dlgNumberRange"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:hint="Clone # or range (e.g. 2 or 1-3)"
-                    android:inputType="text"
-                    android:maxLines="1"
-                    android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_muted"
-                    android:textSize="13sp" />
-
-                <EditText
-                    android:id="@+id/dlgLabel"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:hint="Custom launcher name (blank = auto)"
-                    android:inputType="text"
-                    android:maxLines="1"
-                    android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_muted"
-                    android:textSize="13sp" />
-
-                <EditText
-                    android:id="@+id/dlgCustomPkg"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:hint="Custom package ID (blank = auto)"
-                    android:inputType="textNoSuggestions"
-                    android:maxLines="1"
-                    android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_muted"
-                    android:textSize="13sp" />
 
                 <LinearLayout
+                    android:id="@+id/blkIdentityBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal">
+                    android:orientation="vertical"
+                    android:paddingStart="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="4dp"
+                    android:paddingBottom="2dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:paddingBottom="6dp">
+
+                        <TextView
+                            android:id="@+id/dlgChipNext"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_chip_active"
+                            android:gravity="center"
+                            android:minHeight="34dp"
+                            android:paddingStart="10dp"
+                            android:paddingTop="5dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="5dp"
+                            android:text="Next"
+                            android:textColor="@android:color/white"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/dlgChip1"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_chip_idle"
+                            android:gravity="center"
+                            android:minHeight="34dp"
+                            android:paddingStart="10dp"
+                            android:paddingTop="5dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="5dp"
+                            android:text="#1"
+                            android:textColor="@color/text_primary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/dlgChip2"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_chip_idle"
+                            android:gravity="center"
+                            android:minHeight="34dp"
+                            android:paddingStart="10dp"
+                            android:paddingTop="5dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="5dp"
+                            android:text="#2"
+                            android:textColor="@color/text_primary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/dlgChip3"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_chip_idle"
+                            android:gravity="center"
+                            android:minHeight="34dp"
+                            android:paddingStart="10dp"
+                            android:paddingTop="5dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="5dp"
+                            android:text="#3"
+                            android:textColor="@color/text_primary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/dlgChip13"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_chip_idle"
+                            android:gravity="center"
+                            android:minHeight="34dp"
+                            android:paddingStart="10dp"
+                            android:paddingTop="5dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="5dp"
+                            android:text="1-3"
+                            android:textColor="@color/text_primary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
 
                     <EditText
-                        android:id="@+id/dlgVersionName"
-                        android:layout_width="0dp"
+                        android:id="@+id/dlgNumberRange"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:hint="Version name (keep)"
-                        android:inputType="textNoSuggestions"
+                        android:hint="Clone # or range (e.g. 2 or 1-3)"
+                        android:inputType="text"
                         android:maxLines="1"
+                        android:minHeight="42dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="13sp" />
 
                     <EditText
-                        android:id="@+id/dlgBadgeText"
-                        android:layout_width="0dp"
+                        android:id="@+id/dlgLabel"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:hint="Badge text (e.g. Work)"
-                        android:inputType="textCapCharacters"
-                        android:maxLength="4"
+                        android:hint="Custom launcher name (blank = auto)"
+                        android:inputType="text"
                         android:maxLines="1"
+                        android:minHeight="42dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/dlgCustomPkg"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Custom package ID (blank = auto)"
+                        android:inputType="textNoSuggestions"
+                        android:maxLines="1"
+                        android:minHeight="42dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="13sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/dlgVersionName"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:hint="Version name (keep)"
+                            android:inputType="textNoSuggestions"
+                            android:maxLines="1"
+                            android:minHeight="42dp"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_muted"
+                            android:textSize="13sp" />
+
+                        <EditText
+                            android:id="@+id/dlgVersionCode"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:hint="Version code (99 or +10)"
+                            android:inputType="textNoSuggestions"
+                            android:maxLines="1"
+                            android:minHeight="42dp"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_muted"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/dlgCloneNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Clone note (shown on Clones card, e.g. Work account)"
+                        android:inputType="text"
+                        android:maxLength="120"
+                        android:maxLines="2"
+                        android:minHeight="42dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="13sp" />
                 </LinearLayout>
-
-                <EditText
-                    android:id="@+id/dlgVersionCode"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:hint="Version code override (e.g. 99999 or +100)"
-                    android:inputType="textNoSuggestions"
-                    android:maxLines="1"
-                    android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_muted"
-                    android:textSize="13sp" />
             </LinearLayout>
 
-            <!-- Section 1: Identity & Packaging (Collapsible) -->
+            <!-- BLOCK 2: Icon & Badge Studio (Expanded by default) -->
             <LinearLayout
+                android:id="@+id/blkIconCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="12dp">
-
-                <TextView
-                    android:id="@+id/secIdentityHeader"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="32dp"
-                    android:gravity="center_vertical"
-                    android:paddingBottom="4dp"
-                    android:text="&#9662;  Identity &amp; Packaging"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                android:padding="10dp">
 
                 <LinearLayout
-                    android:id="@+id/secIdentityBody"
+                    android:id="@+id/blkIconHeader"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical">
+                    android:background="@drawable/bg_block_header"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="8dp">
 
-                    <Switch
-                        android:id="@+id/swSameLength"
-                        android:layout_width="match_parent"
+                    <LinearLayout
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Same-Length Package ID"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="2. Icon &amp; Badge Studio"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:paddingTop="1dp"
+                            android:text="Tint, badge, rotate, flip, invert, saturation &amp; custom icon"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/blkIconCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_count_pill"
+                        android:paddingStart="8dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="3dp"
+                        android:text="0 active"
+                        android:textColor="@color/count_pill_fg"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/blkIconChevron"
+                        android:layout_width="20dp"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:text="&#9662;"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/blkIconBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="4dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="4dp"
+                    android:paddingBottom="2dp">
 
                     <Switch
                         android:id="@+id/swTintIcon"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Colored Icon Mask (Tint)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
@@ -383,8 +574,7 @@
                         android:id="@+id/swBadgeIcon"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="App Number Badge (#1, #2...)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
@@ -393,51 +583,30 @@
                         android:id="@+id/swMultiColor"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Multi-Color Badge &amp; Mask Palette"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
-                    <Switch
-                        android:id="@+id/swFlipIcon"
+                    <EditText
+                        android:id="@+id/dlgBadgeText"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Flip Icon Horizontally"
+                        android:hint="Custom badge text (up to 4 chars, e.g. WORK)"
+                        android:inputType="textCapCharacters"
+                        android:maxLength="4"
+                        android:maxLines="1"
+                        android:minHeight="42dp"
                         android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
                         android:textSize="13sp" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp">
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="Rotate Icon"
-                            android:textColor="@color/text_primary"
-                            android:textSize="13sp" />
-
-                        <Spinner
-                            android:id="@+id/spRotateIcon"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp">
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
 
                         <TextView
                             android:layout_width="0dp"
@@ -450,16 +619,105 @@
                         <Spinner
                             android:id="@+id/spBadgeSize"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
                     </LinearLayout>
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal"
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Rotate Icon"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Spinner
+                            android:id="@+id/spRotateIcon"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
+                    </LinearLayout>
+
+                    <Switch
+                        android:id="@+id/swFlipIcon"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Flip Icon Horizontally"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swFlipIconVertical"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Flip Icon Vertically"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swInvertIcon"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Invert Icon Colors"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
                         android:paddingTop="4dp"
                         android:paddingBottom="4dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Icon Saturation"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp" />
+
+                            <TextView
+                                android:id="@+id/txtIconSaturation"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="100%"
+                                android:textColor="@color/accent_dark"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <SeekBar
+                            android:id="@+id/sbIconSaturation"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="200"
+                            android:minHeight="32dp"
+                            android:progress="100" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
 
                         <TextView
                             android:layout_width="0dp"
@@ -472,15 +730,141 @@
                         <Spinner
                             android:id="@+id/spIconPadding"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
                     </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnPickCustomIcon"
+                        style="?android:attr/borderlessButtonStyle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@drawable/bg_btn_secondary"
+                        android:minHeight="42dp"
+                        android:paddingStart="10dp"
+                        android:paddingTop="8dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="8dp"
+                        android:text="Custom Icon Image: Default"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/swRemoveLauncher"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Remove Launcher / TV Icon"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- BLOCK 3: Packaging, DEX & Native ABIs (Collapsed by default) -->
+            <LinearLayout
+                android:id="@+id/blkPkgCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="10dp">
+
+                <LinearLayout
+                    android:id="@+id/blkPkgHeader"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_block_header"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="8dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="3. Packaging, DEX &amp; Native ABIs"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:paddingTop="1dp"
+                            android:text="Package strategy, DEX rebase, ABI filter, signing &amp; export"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/blkPkgCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_count_pill"
+                        android:paddingStart="8dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="3dp"
+                        android:text="0 active"
+                        android:textColor="@color/count_pill_fg"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/blkPkgChevron"
+                        android:layout_width="20dp"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:text="&#9656;"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/blkPkgBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="4dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="4dp"
+                    android:paddingBottom="2dp"
+                    android:visibility="gone">
+
+                    <Switch
+                        android:id="@+id/swSameLength"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Same-Length Package ID (DEX-safe)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
 
                     <Switch
                         android:id="@+id/swPatchDex"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="In-Place DEX String Rebase"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
@@ -489,8 +873,7 @@
                         android:id="@+id/swRenameClasses"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Deep Class Rename (DEX Descriptors)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
@@ -499,18 +882,24 @@
                         android:id="@+id/swSpoofSig"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Spoof Original Signature (Runtime Hook)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="4dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@color/border"
+                        android:tag="div" />
 
                     <Switch
                         android:id="@+id/swKeepDeviceAbi"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Keep Device ABI Only (Smaller APK)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
@@ -519,9 +908,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp">
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
 
                         <TextView
                             android:layout_width="0dp"
@@ -534,66 +922,42 @@
                         <Spinner
                             android:id="@+id/spKeepAbi"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
                     </LinearLayout>
 
                     <Switch
                         android:id="@+id/swCompressNative"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Compress Native Libs (Smaller APK)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
                     <Switch
-                        android:id="@+id/swExportOnly"
+                        android:id="@+id/swV1SigningOnly"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Export APK Only (Save File Instead of Installing)"
+                        android:minHeight="42dp"
+                        android:text="V1-Only APK Signing (Legacy JAR Scheme)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
-                    <Switch
-                        android:id="@+id/swStripSharedUid"
+                    <View
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Strip sharedUserId"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
+                        android:layout_height="1dp"
+                        android:layout_marginTop="4dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@color/border"
+                        android:tag="div" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="6dp">
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="Min Target SDK"
-                            android:textColor="@color/text_primary"
-                            android:textSize="13sp" />
-
-                        <Spinner
-                            android:id="@+id/spMinSdk"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="4dp">
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
 
                         <TextView
                             android:layout_width="0dp"
@@ -606,26 +970,47 @@
                         <Spinner
                             android:id="@+id/spInstallLocation"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
                     </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Min Target SDK"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Spinner
+                            android:id="@+id/spMinSdk"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
+                    </LinearLayout>
+
+                    <Switch
+                        android:id="@+id/swStripSharedUid"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Strip sharedUserId"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
 
                     <Switch
                         android:id="@+id/swLargeHeap"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Request Large Heap (largeHeap=true)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swRemoveLauncher"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Remove Launcher / TV Icon"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
@@ -633,38 +1018,20 @@
                         android:id="@+id/swSingleProcess"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Single-Process Mode (Strip android:process)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
-
-                    <Button
-                        android:id="@+id/btnPickCustomIcon"
-                        style="?android:attr/borderlessButtonStyle"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_btn_secondary"
-                        android:minHeight="40dp"
-                        android:paddingStart="10dp"
-                        android:paddingTop="8dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="8dp"
-                        android:text="Custom Icon Image: Default"
-                        android:textAllCaps="false"
-                        android:textColor="@color/text_primary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/btnPickSeedData"
                         style="?android:attr/borderlessButtonStyle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="6dp"
+                        android:layout_marginBottom="4dp"
                         android:background="@drawable/bg_btn_secondary"
-                        android:minHeight="40dp"
+                        android:minHeight="42dp"
                         android:paddingStart="10dp"
                         android:paddingTop="8dp"
                         android:paddingEnd="10dp"
@@ -674,194 +1041,111 @@
                         android:textColor="@color/text_primary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/swExportOnly"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Export APK Only (Save File Instead of Installing)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Section 2: Behavior & Privacy (Collapsible) -->
+            <!-- BLOCK 4: Display, Theme & Windowing (Collapsed by default) -->
             <LinearLayout
+                android:id="@+id/blkDisplayCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="12dp">
-
-                <TextView
-                    android:id="@+id/secBehaviorHeader"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="32dp"
-                    android:gravity="center_vertical"
-                    android:paddingBottom="4dp"
-                    android:text="&#9662;  Behavior, Privacy &amp; Display"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                android:padding="10dp">
 
                 <LinearLayout
-                    android:id="@+id/secBehaviorBody"
+                    android:id="@+id/blkDisplayHeader"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical">
-
-                    <Switch
-                        android:id="@+id/swStandalone"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Standalone (Neutralize Firebase/GMS Init)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swNoAutostart"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Disable Autostart (BOOT_COMPLETED)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swNoWidgets"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Disable Widgets"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swNoAppDefaults"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Disable Link/Share Defaults"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swNoWearable"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Strip Watch / Leanback Surfaces"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swNoCrash"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Disable Crash Reporters"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swExcludeRecents"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Exclude From Recents"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swNoBackup"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Disable allowBackup"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swDebuggable"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Enable Debuggable"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swSpoofAndroidId"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Randomize Android ID (Hook)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
+                    android:background="@drawable/bg_block_header"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="8dp">
 
                     <LinearLayout
-                        android:layout_width="match_parent"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="4dp">
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
 
                         <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="Screenshots (FLAG_SECURE)"
-                            android:textColor="@color/text_primary"
-                            android:textSize="13sp" />
-
-                        <Spinner
-                            android:id="@+id/spScreenshots"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:text="4. Display, Theme &amp; Windowing"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:paddingTop="1dp"
+                            android:text="Orientation, bars, brightness, font scale &amp; launch mode"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
                     </LinearLayout>
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
+                    <TextView
+                        android:id="@+id/blkDisplayCount"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal"
-                        android:paddingTop="4dp">
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_count_pill"
+                        android:paddingStart="8dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="3dp"
+                        android:text="0 active"
+                        android:textColor="@color/count_pill_fg"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
 
-                        <EditText
-                            android:id="@+id/dlgCustomLocale"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:hint="Locale (e.g. en-US)"
-                            android:inputType="textNoSuggestions"
-                            android:maxLines="1"
-                            android:textColor="@color/text_primary"
-                            android:textColorHint="@color/text_muted"
-                            android:textSize="13sp" />
+                    <TextView
+                        android:id="@+id/blkDisplayChevron"
+                        android:layout_width="20dp"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:text="&#9656;"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="14sp" />
+                </LinearLayout>
 
-                        <EditText
-                            android:id="@+id/dlgCustomModel"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:hint="Model (e.g. Pixel 9)"
-                            android:inputType="textNoSuggestions"
-                            android:maxLines="1"
-                            android:textColor="@color/text_primary"
-                            android:textColorHint="@color/text_muted"
-                            android:textSize="13sp" />
-                    </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/blkDisplayBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="4dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="4dp"
+                    android:paddingBottom="2dp"
+                    android:visibility="gone">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="6dp">
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
 
                         <TextView
                             android:layout_width="0dp"
@@ -874,15 +1158,25 @@
                         <Spinner
                             android:id="@+id/spRotation"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
                     </LinearLayout>
+
+                    <Switch
+                        android:id="@+id/swNoRelayout"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="No Relayout on Rotate (configChanges)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="4dp">
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
 
                         <TextView
                             android:layout_width="0dp"
@@ -895,15 +1189,15 @@
                         <Spinner
                             android:id="@+id/spSupportsRtl"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
                     </LinearLayout>
 
                     <Switch
                         android:id="@+id/swMaxAspect"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Full-Screen Aspect Ratio (max_aspect 2.4)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
@@ -912,8 +1206,7 @@
                         android:id="@+id/swResizeable"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Enable Multi-Window (resizeableActivity)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
@@ -922,119 +1215,8 @@
                         android:id="@+id/swDisableHwAccel"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Disable Hardware Acceleration"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swStripInternet"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Strip INTERNET Permission (Offline Mode)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swStripNotif"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Strip POST_NOTIFICATIONS Permission"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swNoCleartext"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Block Cleartext HTTP (usesCleartextTraffic=false)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swTrustUserCa"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Trust User CA Certificates (existing NSC)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swExposeDocs"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Expose Clone Data in Files App (DocumentsProvider)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swWebViewOptOut"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="WebView Metrics &amp; SafeBrowsing Opt-Out"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swStripCameraMic"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Strip CAMERA &amp; RECORD_AUDIO Permissions"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swStripWakeNfcUsb"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Strip WAKE_LOCK, NFC &amp; Device Admin"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swNoRelayout"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="No Relayout on Rotate (configChanges)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swShowLockScreen"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Show on Lock Screen &amp; Turn Screen On"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/swEnablePip"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Enable Picture-in-Picture (PiP)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
@@ -1042,8 +1224,7 @@
                         android:id="@+id/swKeepScreenOn"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Keep Screen On (Hook)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
@@ -1052,60 +1233,496 @@
                         android:id="@+id/swImmersive"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
+                        android:minHeight="42dp"
                         android:text="Immersive Fullscreen Mode (Hook)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
                     <Switch
-                        android:id="@+id/swClearOnExit"
+                        android:id="@+id/swShowLockScreen"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Clear Cache, Cookies &amp; Notifs on Exit (Hook)"
+                        android:minHeight="42dp"
+                        android:text="Show on Lock Screen &amp; Turn Screen On"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
                     <Switch
-                        android:id="@+id/swForceCloseExit"
+                        android:id="@+id/swEnablePip"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Force-Close Process on Exit (Hook)"
+                        android:minHeight="42dp"
+                        android:text="Enable Picture-in-Picture (PiP)"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
-                    <Switch
-                        android:id="@+id/swBiometricLock"
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Document Launch Mode"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Spinner
+                            android:id="@+id/spDocLaunchMode"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="4dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@color/border"
+                        android:tag="div" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:id="@+id/swatchStatusBar"
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_color_swatch" />
+
+                        <EditText
+                            android:id="@+id/dlgStatusBarColor"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:hint="Status bar (#RRGGBB)"
+                            android:inputType="textNoSuggestions"
+                            android:maxLength="9"
+                            android:maxLines="1"
+                            android:minHeight="42dp"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_muted"
+                            android:textSize="12sp" />
+
+                        <View
+                            android:id="@+id/swatchNavBar"
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_color_swatch" />
+
+                        <EditText
+                            android:id="@+id/dlgNavBarColor"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:hint="Nav bar (#RRGGBB)"
+                            android:inputType="textNoSuggestions"
+                            android:maxLength="9"
+                            android:maxLines="1"
+                            android:minHeight="42dp"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_muted"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
                         android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Biometric Launch Lock (API 29+, Hook)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
+                        android:paddingBottom="4dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Screen Brightness (Hook)"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp" />
+
+                            <TextView
+                                android:id="@+id/txtBrightness"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Default"
+                                android:textColor="@color/accent_dark"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <SeekBar
+                            android:id="@+id/sbBrightness"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="100"
+                            android:minHeight="32dp"
+                            android:progress="0" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingTop="2dp"
+                        android:paddingBottom="4dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Font Scale (Hook)"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp" />
+
+                            <TextView
+                                android:id="@+id/txtFontScale"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="100%"
+                                android:textColor="@color/accent_dark"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <SeekBar
+                            android:id="@+id/sbFontScale"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="75"
+                            android:minHeight="32dp"
+                            android:progress="25" />
+                    </LinearLayout>
 
                     <EditText
-                        android:id="@+id/dlgLockPin"
+                        android:id="@+id/dlgWelcomeMsg"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:hint="App Lock PIN/Password (blank = keep/none)"
-                        android:inputType="textPassword"
+                        android:hint="Welcome toast message on launch (blank = off)"
+                        android:inputType="text"
+                        android:maxLength="140"
+                        android:maxLines="2"
+                        android:minHeight="42dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- BLOCK 5: Privacy, Network & App Lock (Collapsed by default) -->
+            <LinearLayout
+                android:id="@+id/blkPrivacyCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="10dp">
+
+                <LinearLayout
+                    android:id="@+id/blkPrivacyHeader"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_block_header"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="8dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="5. Privacy, Network &amp; App Lock"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:paddingTop="1dp"
+                            android:text="Spoofing, permissions, TLS/proxy, lock &amp; clipboard"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/blkPrivacyCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_count_pill"
+                        android:paddingStart="8dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="3dp"
+                        android:text="0 active"
+                        android:textColor="@color/count_pill_fg"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/blkPrivacyChevron"
+                        android:layout_width="20dp"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:text="&#9656;"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/blkPrivacyBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="4dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="4dp"
+                    android:paddingBottom="2dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="2dp"
+                        android:tag="sub"
+                        android:text="IDENTITY &amp; SPOOFING"
+                        android:textColor="@color/sub_label_fg"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/swStandalone"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Standalone (Neutralize Firebase/GMS Init)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swNoCrash"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Disable Crash Reporters"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swSpoofAndroidId"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Randomize Android ID (Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="42dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Screenshots (FLAG_SECURE)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Spinner
+                            android:id="@+id/spScreenshots"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/dlgCustomLocale"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:hint="Locale (e.g. en-US)"
+                            android:inputType="textNoSuggestions"
+                            android:maxLines="1"
+                            android:minHeight="42dp"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_muted"
+                            android:textSize="13sp" />
+
+                        <EditText
+                            android:id="@+id/dlgCustomModel"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:hint="Model (e.g. Pixel 9)"
+                            android:inputType="textNoSuggestions"
+                            android:maxLines="1"
+                            android:minHeight="42dp"
+                            android:textColor="@color/text_primary"
+                            android:textColorHint="@color/text_muted"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/dlgBuildProps"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Build Props (BRAND=Google;DEVICE=tokay)"
+                        android:inputType="textNoSuggestions"
                         android:maxLines="1"
+                        android:minHeight="42dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="13sp" />
 
-                    <Switch
-                        android:id="@+id/swWebViewDebug"
+                    <EditText
+                        android:id="@+id/dlgCustomUserAgent"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Custom HTTP/WebView User-Agent (blank = default)"
+                        android:inputType="textNoSuggestions"
+                        android:maxLines="2"
+                        android:minHeight="42dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="6dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@color/border"
+                        android:tag="div" />
+
+                    <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:text="Enable WebView Remote Debugging (Hook)"
+                        android:paddingBottom="2dp"
+                        android:tag="sub"
+                        android:text="PERMISSIONS &amp; NETWORK"
+                        android:textColor="@color/sub_label_fg"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/swStripInternet"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Strip INTERNET Permission (Offline Mode)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swStripNotif"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Strip POST_NOTIFICATIONS Permission"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swStripCameraMic"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Strip CAMERA &amp; RECORD_AUDIO Permissions"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swStripWakeNfcUsb"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Strip WAKE_LOCK, NFC &amp; Device Admin"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swNoCleartext"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Block Cleartext HTTP (usesCleartextTraffic=false)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swTrustUserCa"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Trust User CA Certificates (existing NSC)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swWebViewOptOut"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="WebView Metrics &amp; SafeBrowsing Opt-Out"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swDisableCustomTabs"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Disable Custom Tabs Service"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
@@ -1116,19 +1733,379 @@
                         android:hint="JVM Proxy (http://host:port or socks5://host:port)"
                         android:inputType="textUri"
                         android:maxLines="1"
+                        android:minHeight="42dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="6dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@color/border"
+                        android:tag="div" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="2dp"
+                        android:tag="sub"
+                        android:text="APP LOCK &amp; CLIPBOARD"
+                        android:textColor="@color/sub_label_fg"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/swBiometricLock"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Biometric Launch Lock (API 29+, Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/dlgLockPin"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="App Lock PIN/Password (blank = none)"
+                        android:inputType="textPassword"
+                        android:maxLines="1"
+                        android:minHeight="42dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="13sp" />
 
                     <EditText
-                        android:id="@+id/dlgBuildProps"
+                        android:id="@+id/dlgExpiryDate"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:hint="Build Props (BRAND=Google;DEVICE=tokay)"
-                        android:inputType="textNoSuggestions"
+                        android:hint="Expiry Date (YYYY-MM-DD, blank = never)"
+                        android:inputType="date"
+                        android:maxLength="10"
                         android:maxLines="1"
+                        android:minHeight="42dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swIncognitoKb"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Incognito Keyboard (No Learning, Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/dlgClipboardTimeout"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Clipboard auto-clear seconds (0 = off, Hook)"
+                        android:inputType="number"
+                        android:maxLength="5"
+                        android:maxLines="1"
+                        android:minHeight="42dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- BLOCK 6: Lifecycle, Storage & Debugging (Collapsed by default) -->
+            <LinearLayout
+                android:id="@+id/blkLifecycleCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="10dp">
+
+                <LinearLayout
+                    android:id="@+id/blkLifecycleHeader"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_block_header"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="8dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="6. Lifecycle, Storage &amp; Debugging"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:paddingTop="1dp"
+                            android:text="Launch/exit behavior, notifications, files &amp; diagnostics"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/blkLifecycleCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_count_pill"
+                        android:paddingStart="8dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="3dp"
+                        android:text="0 active"
+                        android:textColor="@color/count_pill_fg"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/blkLifecycleChevron"
+                        android:layout_width="20dp"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:text="&#9656;"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/blkLifecycleBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="4dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="4dp"
+                    android:paddingBottom="2dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="2dp"
+                        android:tag="sub"
+                        android:text="LAUNCH &amp; EXIT"
+                        android:textColor="@color/sub_label_fg"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/swNoAutostart"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Disable Autostart (BOOT_COMPLETED)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swNoWidgets"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Disable Widgets"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swNoAppDefaults"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Disable Link/Share Defaults"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swNoWearable"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Strip Watch / Leanback Surfaces"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swExcludeRecents"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Exclude From Recents"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swNoBackup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Disable allowBackup"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swConfirmExit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Confirm Exit (Double-Back, Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swMinimizeOnBack"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Minimize on Back (Move Task Back, Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swClearOnExit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Clear Cache, Cookies &amp; Notifs on Exit (Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swForceCloseExit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Force-Close Process on Exit (Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/dlgExitTimerMin"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Auto-exit timer minutes (0 = off, Hook)"
+                        android:inputType="number"
+                        android:maxLength="4"
+                        android:maxLines="1"
+                        android:minHeight="42dp"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="6dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@color/border"
+                        android:tag="div" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="2dp"
+                        android:tag="sub"
+                        android:text="DATA &amp; FILES"
+                        android:textColor="@color/sub_label_fg"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/swMuteNotifs"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Mute Notifications (Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swExposeDocs"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Expose Clone Data in Files App (DocumentsProvider)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="6dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@color/border"
+                        android:tag="div" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="2dp"
+                        android:tag="sub"
+                        android:text="DEVELOPER DIAGNOSTICS"
+                        android:textColor="@color/sub_label_fg"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <Switch
+                        android:id="@+id/swDebuggable"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Enable Debuggable"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swWebViewDebug"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Enable WebView Remote Debugging (Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swIgnoreCrashes"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Ignore Crashes &amp; Continue (Hook)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp" />
+
+                    <Switch
+                        android:id="@+id/swDisableStrictMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="42dp"
+                        android:text="Disable StrictMode Checks (Hook)"
+                        android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
                     <Button
@@ -1137,11 +2114,11 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_secondary"
-                        android:minHeight="40dp"
+                        android:background="@drawable/bg_btn_danger"
+                        android:minHeight="42dp"
                         android:text="Reset App Settings to Default"
                         android:textAllCaps="false"
-                        android:textColor="@color/text_primary"
+                        android:textColor="@color/danger_fg"
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>

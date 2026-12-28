@@ -6,6 +6,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -19,6 +20,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
@@ -31,6 +33,10 @@ public final class AppData {
     public static final String SEED_MARKER = ".openappcc_seeded";
     public static final String UNSUPPORTED_MSG =
             "Unsupported or encrypted archive. Export plain .zip (e.g. via FTP/file backup or openappcc Export Data).";
+    public static final String EMPTY_ARCHIVE_MSG =
+            "Archive is empty (no restorable app-data files found).";
+    public static final String CORRUPT_ARCHIVE_MSG =
+            "Archive is corrupt or unreadable (invalid zip structure).";
 
     private AppData() {
     }
@@ -44,8 +50,75 @@ public final class AppData {
         return hdr[0] == 'P' && hdr[1] == 'K' && hdr[2] == 0x03 && hdr[3] == 0x04;
     }
 
+    static boolean isEmptyZipMagic(File file) throws IOException {
+        if (file == null || !file.isFile() || file.length() < 4) return false;
+        byte[] hdr = new byte[4];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            if (fis.read(hdr) != 4) return false;
+        }
+        return hdr[0] == 'P' && hdr[1] == 'K' && hdr[2] == 0x05 && hdr[3] == 0x06;
+    }
+
+    private static int le16(byte[] b, int p) {
+        return (b[p] & 0xff) | ((b[p + 1] & 0xff) << 8);
+    }
+
+    private static long le32(byte[] b, int p) {
+        return (b[p] & 0xffL) | ((b[p + 1] & 0xffL) << 8)
+                | ((b[p + 2] & 0xffL) << 16) | ((b[p + 3] & 0xffL) << 24);
+    }
+
+    static Set<String> findSymlinkEntries(File zipFile) {
+        Set<String> links = new LinkedHashSet<>();
+        if (zipFile == null || !zipFile.isFile()) return links;
+        try (RandomAccessFile raf = new RandomAccessFile(zipFile, "r")) {
+            long len = raf.length();
+            if (len < 22) return links;
+            int tailLen = (int) Math.min(len, 65557L);
+            byte[] tail = new byte[tailLen];
+            raf.seek(len - tailLen);
+            raf.readFully(tail);
+            long cdOff = -1, cdSize = -1;
+            for (int i = tailLen - 22; i >= 0; i--) {
+                if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
+                    int commentLen = le16(tail, i + 20);
+                    if (i + 22 + commentLen != tailLen) continue;
+                    cdSize = le32(tail, i + 12);
+                    cdOff = le32(tail, i + 16);
+                    break;
+                }
+            }
+            if (cdOff < 0 || cdOff == 0xffffffffL || cdSize < 0 || cdOff + cdSize > len) return links;
+            long pos = cdOff, end = cdOff + cdSize;
+            byte[] hdr = new byte[46];
+            while (pos + 46 <= end) {
+                raf.seek(pos);
+                raf.readFully(hdr);
+                if (le32(hdr, 0) != 0x02014b50L) break;
+                int verMadeBy = le16(hdr, 4);
+                int nameLen = le16(hdr, 28);
+                int extraLen = le16(hdr, 30);
+                int commentLen = le16(hdr, 32);
+                long extAttr = le32(hdr, 38);
+                long next = pos + 46L + nameLen + extraLen + commentLen;
+                if (next > end) break;
+                int unixMode = (int) ((extAttr >>> 16) & 0xffff);
+                boolean isUnix = ((verMadeBy >>> 8) & 0xff) == 3;
+                if ((unixMode & 0xf000) == 0xa000 && (isUnix || extAttr != 0)) {
+                    byte[] nameBytes = new byte[nameLen];
+                    raf.readFully(nameBytes);
+                    links.add(new String(nameBytes, StandardCharsets.UTF_8));
+                }
+                pos = next;
+            }
+        } catch (IOException ignored) {
+        }
+        return links;
+    }
+
     static String sanitizeEntryPath(String raw) {
         if (raw == null || raw.isEmpty()) throw new IllegalArgumentException("Empty archive entry path");
+        if (raw.indexOf('\0') >= 0) throw new IllegalArgumentException("Unsafe NUL byte in archive path: " + raw);
         String norm = raw.replace('\\', '/');
         if (norm.startsWith("/") || (norm.length() >= 2 && norm.charAt(1) == ':')) {
             throw new IllegalArgumentException("Unsafe absolute path in archive: " + raw);
@@ -228,23 +301,39 @@ public final class AppData {
         }
     }
 
+    static boolean isSqliteSidecar(String relPath) {
+        if (relPath == null) return false;
+        boolean inDbDir = relPath.startsWith("databases/") || relPath.startsWith("__de/databases/");
+        return inDbDir && (relPath.endsWith("-wal") || relPath.endsWith("-shm"));
+    }
+
     public static int normalizeZip(File srcZipFile, java.io.OutputStream outStream, String origPkg, String dstPkg,
                                    Set<String> queriedPackages) throws IOException {
+        if (srcZipFile == null || !srcZipFile.isFile()) {
+            throw new IllegalArgumentException(CORRUPT_ARCHIVE_MSG);
+        }
+        if (srcZipFile.length() == 0 || isEmptyZipMagic(srcZipFile)) {
+            throw new IllegalArgumentException(EMPTY_ARCHIVE_MSG);
+        }
         if (!hasZipMagic(srcZipFile)) {
             throw new IllegalArgumentException(UNSUPPORTED_MSG);
         }
+        Set<String> symlinks = findSymlinkEntries(srcZipFile);
         try (ZipFile zip = new ZipFile(srcZipFile)) {
             String metaPkg = null;
             String metaOrig = null;
             List<ZipEntry> dataEntries = new ArrayList<>();
             Map<ZipEntry, String> relByEntry = new LinkedHashMap<>();
+            Set<String> allRelPaths = new LinkedHashSet<>();
             String detectedPkg = null;
 
             Enumeration<? extends ZipEntry> it = zip.entries();
             while (it.hasMoreElements()) {
                 ZipEntry e = it.nextElement();
-                String clean = sanitizeEntryPath(e.getName());
+                String rawName = e.getName();
+                String clean = sanitizeEntryPath(rawName);
                 if (e.isDirectory() || clean.isEmpty()) continue;
+                if (symlinks.contains(rawName) || symlinks.contains(clean)) continue;
                 if (META_NAME.equals(clean)) {
                     try (InputStream in = zip.getInputStream(e)) {
                         String props = new String(readAll(in), StandardCharsets.UTF_8);
@@ -262,7 +351,12 @@ public final class AppData {
                 if (stripped[1] != null) {
                     dataEntries.add(e);
                     relByEntry.put(e, stripped[1]);
+                    allRelPaths.add(stripped[1]);
                 }
+            }
+
+            if (dataEntries.isEmpty()) {
+                throw new IllegalArgumentException(EMPTY_ARCHIVE_MSG);
             }
 
             Set<String> srcSet = new LinkedHashSet<>();
@@ -281,6 +375,10 @@ public final class AppData {
             try (ZipOutputStream zos = new ZipOutputStream(outStream)) {
                 for (ZipEntry e : dataEntries) {
                     String rel = relByEntry.get(e);
+                    if (isSqliteSidecar(rel)) {
+                        String parentDb = rel.substring(0, rel.length() - 4);
+                        if (!allRelPaths.contains(parentDb)) continue;
+                    }
                     String outRel = rebaseSharedPrefName(rel, srcPkgs, dstPkg);
                     if (!emitted.add(outRel)) continue;
                     zos.putNextEntry(new ZipEntry(outRel));
@@ -288,6 +386,8 @@ public final class AppData {
                         byte[] raw;
                         try (InputStream in = zip.getInputStream(e)) {
                             raw = readAll(in);
+                        } catch (ZipException ex) {
+                            throw new IllegalArgumentException(CORRUPT_ARCHIVE_MSG + " (" + outRel + ")", ex);
                         }
                         String rebased = rebaseSharedPrefText(new String(raw, StandardCharsets.UTF_8), srcPkgs, dstPkg, queriedPackages);
                         zos.write(rebased.getBytes(StandardCharsets.UTF_8));
@@ -295,10 +395,15 @@ public final class AppData {
                         try (InputStream in = zip.getInputStream(e)) {
                             int r;
                             while ((r = in.read(buf)) > 0) zos.write(buf, 0, r);
+                        } catch (ZipException ex) {
+                            throw new IllegalArgumentException(CORRUPT_ARCHIVE_MSG + " (" + outRel + ")", ex);
                         }
                     }
                     zos.closeEntry();
                     written++;
+                }
+                if (written == 0) {
+                    throw new IllegalArgumentException(EMPTY_ARCHIVE_MSG);
                 }
                 String effectiveOrig = (origPkg != null && !origPkg.isEmpty())
                         ? origPkg : (metaOrig != null ? metaOrig : (dstPkg != null ? dstPkg : ""));
@@ -310,8 +415,10 @@ public final class AppData {
             return written;
         } catch (IllegalArgumentException ex) {
             throw ex;
+        } catch (ZipException ex) {
+            throw new IllegalArgumentException(CORRUPT_ARCHIVE_MSG, ex);
         } catch (IOException ex) {
-            throw new IllegalArgumentException(UNSUPPORTED_MSG, ex);
+            throw new IllegalArgumentException(CORRUPT_ARCHIVE_MSG, ex);
         }
     }
 }

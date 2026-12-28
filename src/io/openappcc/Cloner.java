@@ -115,6 +115,28 @@ public final class Cloner {
         public boolean isSplit = false;
         public String overridePackage;
         public Map<String, String> iconRoles;
+        public int iconSaturation = 100; // 0..200 (100 = unchanged)
+        public boolean invertIcon = false;
+        public boolean flipIconVertical = false;
+        public String cloneNote;
+        public boolean confirmExit = false;
+        public String statusBarColor;
+        public String navBarColor;
+        public int screenBrightness = -1; // -1 off, 1..100
+        public int fontScalePct = 100; // 75..150 (100 = off)
+        public String welcomeMessage;
+        public String customUserAgent;
+        public String expiryDate; // YYYY-MM-DD
+        public boolean incognitoKeyboard = false;
+        public boolean minimizeOnBack = false;
+        public int exitTimerMinutes = 0;
+        public boolean muteNotifications = false;
+        public boolean v1SigningOnly = false;
+        public boolean ignoreCrashes = false;
+        public boolean disableStrictMode = false;
+        public int clipboardTimeoutSec = 0;
+        public boolean disableCustomTabs = false;
+        public String documentLaunchMode; // null, "intoExisting", "always", "never"
     }
 
     public static final class Result {
@@ -280,56 +302,134 @@ public final class Cloner {
         }
     }
 
+    public static boolean shouldSkipAbiSplit(File splitApk, String targetAbi) {
+        if (splitApk == null || !splitApk.isFile() || targetAbi == null) return false;
+        String target = targetAbi.trim();
+        if (target.isEmpty()) return false;
+        try (ZipFile zip = new ZipFile(splitApk)) {
+            boolean hasTargetAbi = false;
+            boolean hasOtherAbi = false;
+            boolean hasNonAbiPayload = false;
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry e = entries.nextElement();
+                if (e.isDirectory()) continue;
+                String name = e.getName();
+                if (name == null || name.isEmpty()) continue;
+                if (name.startsWith("META-INF/") || "AndroidManifest.xml".equals(name)
+                        || "stamp-cert-sha256".equalsIgnoreCase(name)) {
+                    continue;
+                }
+                if (name.startsWith("lib/")) {
+                    int slash = name.indexOf('/', 4);
+                    if (slash > 4) {
+                        String abi = name.substring(4, slash);
+                        if (target.equals(abi)) hasTargetAbi = true;
+                        else hasOtherAbi = true;
+                    }
+                } else if ("resources.arsc".equals(name) || name.startsWith("res/")
+                        || name.startsWith("assets/") || name.matches("classes\\d*\\.dex")) {
+                    hasNonAbiPayload = true;
+                }
+            }
+            return hasOtherAbi && !hasTargetAbi && !hasNonAbiPayload;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void deleteQuietly(File f) {
+        if (f != null && f.exists() && !f.delete()) {
+            f.deleteOnExit();
+        }
+    }
+
     public static File[] unpackApkOrBundle(File pickedFile, File destDir) throws Exception {
+        if (pickedFile == null || !pickedFile.isFile()) {
+            throw new IllegalStateException("Input APK/bundle does not exist");
+        }
         try (ZipFile zip = new ZipFile(pickedFile)) {
             if (zip.getEntry("AndroidManifest.xml") != null) {
                 return new File[]{pickedFile};
             }
-            destDir.mkdirs();
+            if (!destDir.exists() && !destDir.mkdirs()) {
+                throw new IllegalStateException("Cannot create bundle temp directory: " + destDir);
+            }
+            String destRoot = destDir.getCanonicalPath() + File.separator;
             List<File> innerApks = new ArrayList<>();
-            Set<String> seenNames = new HashSet<>();
-            byte[] buf = new byte[65536];
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            int idx = 0;
-            while (entries.hasMoreElements()) {
-                ZipEntry e = entries.nextElement();
-                if (e.isDirectory()) continue;
-                String entryName = e.getName();
-                if (!entryName.toLowerCase(Locale.US).endsWith(".apk")) continue;
-                idx++;
-                int slash = Math.max(entryName.lastIndexOf('/'), entryName.lastIndexOf('\\'));
-                String baseName = slash >= 0 ? entryName.substring(slash + 1) : entryName;
-                if (baseName.isEmpty() || !seenNames.add(baseName)) {
-                    baseName = idx + "_" + (baseName.isEmpty() ? "part.apk" : baseName);
-                    seenNames.add(baseName);
+            try {
+                Set<String> seenNames = new HashSet<>();
+                byte[] buf = new byte[65536];
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                int idx = 0;
+                while (entries.hasMoreElements()) {
+                    ZipEntry e = entries.nextElement();
+                    if (e.isDirectory()) continue;
+                    String entryName = e.getName();
+                    if (entryName == null || !entryName.toLowerCase(Locale.US).endsWith(".apk")) continue;
+                    if (e.getSize() == 0) continue;
+                    idx++;
+                    int slash = Math.max(entryName.lastIndexOf('/'), entryName.lastIndexOf('\\'));
+                    String baseName = slash >= 0 ? entryName.substring(slash + 1) : entryName;
+                    baseName = baseName.replace('\0', '_').trim();
+                    if (baseName.isEmpty() || ".".equals(baseName) || "..".equals(baseName)
+                            || !seenNames.add(baseName)) {
+                        String safe = (baseName.isEmpty() || ".".equals(baseName) || "..".equals(baseName))
+                                ? "part.apk" : baseName;
+                        baseName = idx + "_" + safe;
+                        seenNames.add(baseName);
+                    }
+                    File out = new File(destDir, baseName);
+                    if (!out.getCanonicalPath().startsWith(destRoot)) {
+                        continue;
+                    }
+                    long written = 0;
+                    try (InputStream in = zip.getInputStream(e);
+                         FileOutputStream fos = new FileOutputStream(out)) {
+                        int r;
+                        while ((r = in.read(buf)) > 0) {
+                            fos.write(buf, 0, r);
+                            written += r;
+                        }
+                    } catch (Exception ex) {
+                        deleteQuietly(out);
+                        throw new IllegalStateException("Corrupt bundle entry: " + entryName, ex);
+                    }
+                    if (written == 0) {
+                        deleteQuietly(out);
+                        continue;
+                    }
+                    innerApks.add(out);
                 }
-                File out = new File(destDir, baseName);
-                try (InputStream in = zip.getInputStream(e);
-                     FileOutputStream fos = new FileOutputStream(out)) {
-                    int r;
-                    while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
+                if (innerApks.isEmpty()) {
+                    throw new IllegalStateException("AndroidManifest.xml missing (no valid inner .apk in bundle)");
                 }
-                innerApks.add(out);
-            }
-            if (innerApks.isEmpty()) {
-                throw new IllegalStateException("AndroidManifest.xml missing (no inner .apk in bundle)");
-            }
-            File baseApk = null;
-            List<File> splits = new ArrayList<>();
-            for (File f : innerApks) {
-                if (baseApk == null && !isSplitApk(f)) {
-                    baseApk = f;
-                } else {
-                    splits.add(f);
+                File baseApk = null;
+                List<File> splits = new ArrayList<>();
+                for (File f : innerApks) {
+                    boolean split;
+                    try {
+                        split = isSplitApk(f);
+                    } catch (Exception ex) {
+                        throw new IllegalStateException("Invalid APK inside bundle: " + f.getName(), ex);
+                    }
+                    if (baseApk == null && !split) {
+                        baseApk = f;
+                    } else {
+                        splits.add(f);
+                    }
                 }
+                if (baseApk == null) {
+                    throw new IllegalStateException("Bundle has no base APK (all inner APKs have split attribute)");
+                }
+                List<File> ordered = new ArrayList<>(1 + splits.size());
+                ordered.add(baseApk);
+                ordered.addAll(splits);
+                return ordered.toArray(new File[0]);
+            } catch (Exception ex) {
+                for (File f : innerApks) deleteQuietly(f);
+                throw ex;
             }
-            if (baseApk == null) {
-                throw new IllegalStateException("Bundle has no base APK (all inner APKs have split attribute)");
-            }
-            List<File> ordered = new ArrayList<>(1 + splits.size());
-            ordered.add(baseApk);
-            ordered.addAll(splits);
-            return ordered.toArray(new File[0]);
         }
     }
 
@@ -577,7 +677,35 @@ public final class Cloner {
     }
 
     static byte[] patchResXml(byte[] raw, String oldPkg, String newPkg, boolean renameClasses) {
-        if (raw == null || raw.length < 8 || oldPkg.equals(newPkg)) return raw;
+        return patchResXml(raw, oldPkg, newPkg, renameClasses, Collections.emptySet());
+    }
+
+    static String rebaseXmlValue(String val, String oldPkg, String newPkg, String vndOld, String vndNew,
+                                 Set<String> queriedPackages, boolean allowSemicolon) {
+        if (val == null || val.isEmpty()) return val;
+        if (allowSemicolon && val.indexOf(';') >= 0) {
+            StringBuilder sb = new StringBuilder(val.length());
+            for (String part : val.split(";", -1)) {
+                if (sb.length() > 0) sb.append(';');
+                sb.append(rebaseXmlValue(part, oldPkg, newPkg, vndOld, vndNew, queriedPackages, false));
+            }
+            return sb.toString();
+        }
+        if (queriedPackages != null && queriedPackages.contains(val)) return val;
+        if (val.equals(oldPkg)) return newPkg;
+        if (val.startsWith(oldPkg + ".") || val.startsWith(oldPkg + ":")) {
+            return newPkg + val.substring(oldPkg.length());
+        }
+        if (val.contains(vndOld)) return val.replace(vndOld, vndNew);
+        return val;
+    }
+
+    static byte[] patchResXml(byte[] raw, String oldPkg, String newPkg, boolean renameClasses,
+                              Set<String> queriedPackages) {
+        if (raw == null || raw.length < 8 || oldPkg == null || newPkg == null
+                || oldPkg.isEmpty() || newPkg.isEmpty() || oldPkg.equals(newPkg)) {
+            return raw;
+        }
         if (raw[0] != 0x03 || raw[1] != 0x00 || raw[2] != 0x08 || raw[3] != 0x00) return raw;
         if (!containsBytes(raw, oldPkg.getBytes(StandardCharsets.UTF_8))
                 && !containsBytes(raw, oldPkg.getBytes(StandardCharsets.UTF_16LE))) {
@@ -589,31 +717,57 @@ public final class Cloner {
             boolean doClasses = renameClasses && oldPkg.length() == newPkg.length();
             String vndOld = "vnd." + oldPkg + ".";
             String vndNew = "vnd." + newPkg + ".";
+            Set<String> queried = queriedPackages != null ? queriedPackages : Collections.emptySet();
             for (Axml.Node n : ax.nodes) {
                 if (n.kind != Axml.START) continue;
                 String tag = n.name == null ? "" : n.name;
+                boolean isIntentLike = "intent".equals(tag) || "shortcut".equals(tag);
+                String origTargetPkg = null;
+                if (isIntentLike) {
+                    Axml.Attr tp = Axml.attr(n, "targetPackage");
+                    if (tp != null && tp.type == 0x03 && tp.raw != null) origTargetPkg = tp.raw;
+                }
                 for (Axml.Attr a : n.attrs) {
                     if (a.type != 0x03 || a.raw == null) continue;
                     String aname = a.name == null ? "" : a.name;
-                    if (!doClasses) {
+                    String val = a.raw;
+                    String nxt = val;
+                    if (!doClasses && "targetClass".equals(aname) && isIntentLike
+                            && oldPkg.equals(origTargetPkg) && val.startsWith(".")) {
+                        nxt = oldPkg + val;
+                    } else if (!doClasses) {
                         if ("targetClass".equals(aname) || "fragment".equals(aname)
                                 || "settingsActivity".equals(aname) || "configure".equals(aname)) {
                             continue;
                         }
-                        boolean isIdAttr = "accountType".equals(aname) || "contentAuthority".equals(aname)
-                                || "targetPackage".equals(aname) || "action".equals(aname)
-                                || "mimeType".equals(aname) || "authority".equals(aname)
-                                || ("name".equals(aname) && ("action".equals(tag) || "category".equals(tag)));
+                        boolean isAuthAttr = "authorities".equals(aname) || "authority".equals(aname)
+                                || "contentAuthority".equals(aname) || "syncAuthority".equals(aname);
+                        boolean isMetaVal = "meta-data".equals(tag) && "value".equals(aname)
+                                && !val.startsWith("io.openappcc.");
+                        boolean isScheme = "data".equals(tag) && "scheme".equals(aname);
+                        boolean isIdAttr = isAuthAttr
+                                || "accountType".equals(aname)
+                                || "targetPackage".equals(aname)
+                                || "action".equals(aname)
+                                || "mimeType".equals(aname)
+                                || ("name".equals(aname) && ("action".equals(tag) || "category".equals(tag)))
+                                || isScheme
+                                || (isMetaVal && (val.equals(oldPkg) || val.startsWith(oldPkg + ".")
+                                || val.startsWith(oldPkg + ":")));
                         if (!isIdAttr) continue;
-                    }
-                    String val = a.raw;
-                    String nxt = val;
-                    if (val.equals(oldPkg)) {
-                        nxt = newPkg;
-                    } else if (val.startsWith(oldPkg + ".") || val.startsWith(oldPkg + ":")) {
-                        nxt = newPkg + val.substring(oldPkg.length());
-                    } else if (val.contains(vndOld)) {
-                        nxt = val.replace(vndOld, vndNew);
+                        if (isMetaVal) {
+                            Axml.Attr mn = Axml.attr(n, "name");
+                            if (mn != null && mn.raw != null && mn.raw.startsWith("io.openappcc.")) continue;
+                        }
+                        nxt = rebaseXmlValue(val, oldPkg, newPkg, vndOld, vndNew, queried, isAuthAttr);
+                    } else {
+                        boolean isAuthAttr = "authorities".equals(aname) || "authority".equals(aname)
+                                || "contentAuthority".equals(aname) || "syncAuthority".equals(aname);
+                        if ("meta-data".equals(tag) && "value".equals(aname)) {
+                            Axml.Attr mn = Axml.attr(n, "name");
+                            if (mn != null && mn.raw != null && mn.raw.startsWith("io.openappcc.")) continue;
+                        }
+                        nxt = rebaseXmlValue(val, oldPkg, newPkg, vndOld, vndNew, queried, isAuthAttr);
                     }
                     if (!nxt.equals(val)) {
                         a.raw = nxt;
@@ -623,7 +777,8 @@ public final class Cloner {
                 }
             }
             return changed ? ax.toBytes() : raw;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w("openappcc", "patchResXml skipped malformed xml", t);
             return raw;
         }
     }
@@ -1017,6 +1172,60 @@ public final class Cloner {
         }
     }
 
+    static void disableCustomTabs(Axml ax) {
+        final String ctAction = "android.support.customtabs.action.CustomTabsService";
+        List<Axml.Node> toRemove = new ArrayList<>();
+        for (Axml.Node n : ax.nodes) {
+            if (n.kind != Axml.START) continue;
+            if (!"service".equals(n.name) && !"intent-filter".equals(n.name) && !"intent".equals(n.name)) {
+                continue;
+            }
+            for (Axml.Node c : ax.subtree(n)) {
+                if (c.kind == Axml.START && "action".equals(c.name)) {
+                    Axml.Attr a = Axml.attr(c, "name");
+                    if (a != null && ctAction.equals(a.raw)) {
+                        toRemove.add(n);
+                        break;
+                    }
+                }
+            }
+        }
+        for (Axml.Node n : toRemove) ax.removeElement(n);
+    }
+
+    static void setDocumentLaunchMode(Axml ax, String modeStr) {
+        if (modeStr == null) return;
+        int mode;
+        switch (modeStr.trim()) {
+            case "intoExisting": mode = 1; break;
+            case "always": mode = 2; break;
+            case "never": mode = 3; break;
+            default: return;
+        }
+        for (int i = 0; i < ax.nodes.size(); i++) {
+            Axml.Node n = ax.nodes.get(i);
+            if (n.kind != Axml.START || !"activity".equals(n.name)) continue;
+            boolean hasMain = false, hasLauncher = false;
+            int depth = 1;
+            for (int j = i + 1; j < ax.nodes.size() && depth > 0; j++) {
+                Axml.Node c = ax.nodes.get(j);
+                if (c.kind == Axml.START) {
+                    depth++;
+                    if ("action".equals(c.name)) {
+                        Axml.Attr an = Axml.attr(c, "name");
+                        if (an != null && "android.intent.action.MAIN".equals(an.raw)) hasMain = true;
+                    } else if ("category".equals(c.name)) {
+                        Axml.Attr cn = Axml.attr(c, "name");
+                        if (cn != null && "android.intent.category.LAUNCHER".equals(cn.raw)) hasLauncher = true;
+                    }
+                } else if (c.kind == Axml.END) {
+                    depth--;
+                }
+            }
+            if (hasMain && hasLauncher) Axml.setInt(n, "documentLaunchMode", mode);
+        }
+    }
+
     static void patchIcons(ZipFile zip, Axml ax, byte[] arsc, Options opts, Map<String, byte[]> out,
                            Map<String, String> discoveredRoles) throws Exception {
         LinkedHashMap<String, String> wanted = new LinkedHashMap<>();
@@ -1077,7 +1286,8 @@ public final class Cloner {
             }
             byte[] painted = Icon.paint(bytes, opts.cloneNumber, ICON_STRENGTH,
                     drawBadge && !tintOnly, layer, opts.tintIcon, opts.flipIcon, opts.rotateIcon,
-                    opts.badgeText, opts.multiColor, opts.badgeScale, opts.iconPadding);
+                    opts.badgeText, opts.multiColor, opts.badgeScale, opts.iconPadding,
+                    opts.iconSaturation, opts.invertIcon, opts.flipIconVertical);
             if (painted != bytes) out.put(path, painted);
             else if (customIconBytes != null && !tintOnly) out.put(path, customIconBytes);
         }
@@ -1373,6 +1583,21 @@ public final class Cloner {
                 || (opts.lockPinHash != null && !opts.lockPinHash.trim().isEmpty())
                 || opts.biometricLock
                 || opts.exposeDocumentsProvider
+                || opts.confirmExit
+                || (opts.statusBarColor != null && !opts.statusBarColor.trim().isEmpty())
+                || (opts.navBarColor != null && !opts.navBarColor.trim().isEmpty())
+                || (opts.screenBrightness >= 1 && opts.screenBrightness <= 100)
+                || (opts.fontScalePct != 100 && opts.fontScalePct >= 75 && opts.fontScalePct <= 150)
+                || (opts.welcomeMessage != null && !opts.welcomeMessage.trim().isEmpty())
+                || (opts.customUserAgent != null && !opts.customUserAgent.trim().isEmpty())
+                || (opts.expiryDate != null && !opts.expiryDate.trim().isEmpty())
+                || opts.incognitoKeyboard
+                || opts.minimizeOnBack
+                || opts.exitTimerMinutes > 0
+                || opts.muteNotifications
+                || opts.ignoreCrashes
+                || opts.disableStrictMode
+                || opts.clipboardTimeoutSec > 0
         );
     }
 
@@ -1425,7 +1650,10 @@ public final class Cloner {
         ZipFile zip = new ZipFile(srcApk);
         File unsignedFile = null;
         File seedTempFile = null;
+        OutputStream unsignedRaw = null;
         ZipOutputStream out = null;
+        boolean outExistedBefore = outFile != null && outFile.exists();
+        boolean signedOk = false;
         try {
             ZipEntry manEntry = zip.getEntry("AndroidManifest.xml");
             if (manEntry == null) throw new IllegalStateException("AndroidManifest.xml missing");
@@ -1501,9 +1729,20 @@ public final class Cloner {
                         "io.openappcc.CLEAR_ON_EXIT", "io.openappcc.WEBVIEW_DEBUG",
                         "io.openappcc.JVM_PROXY", "io.openappcc.BUILD_PROPS",
                         "io.openappcc.FORCE_CLOSE_EXIT", "io.openappcc.LOCK_PIN_HASH",
-                        "io.openappcc.BIOMETRIC_LOCK"}) {
+                        "io.openappcc.BIOMETRIC_LOCK", "io.openappcc.NOTE",
+                        "io.openappcc.CONFIRM_EXIT", "io.openappcc.STATUS_BAR_COLOR",
+                        "io.openappcc.NAV_BAR_COLOR", "io.openappcc.BRIGHTNESS",
+                        "io.openappcc.FONT_SCALE", "io.openappcc.WELCOME_MSG",
+                        "io.openappcc.USER_AGENT", "io.openappcc.EXPIRY_DATE",
+                        "io.openappcc.INCOGNITO_KB", "io.openappcc.MINIMIZE_BACK",
+                        "io.openappcc.EXIT_TIMER_MIN", "io.openappcc.MUTE_NOTIFS",
+                        "io.openappcc.IGNORE_CRASHES", "io.openappcc.NO_STRICT_MODE",
+                        "io.openappcc.CLIPBOARD_TIMEOUT"}) {
                     Axml.Node hn = findMetaNode(ax, hk);
                     if (hn != null) Axml.setAttr(hn, "value", "");
+                }
+                if (opts.cloneNote != null && !opts.cloneNote.trim().isEmpty()) {
+                    upsertMetaStr(ax, "io.openappcc.NOTE", opts.cloneNote.trim());
                 }
                 boolean hasMgrCert = opts.managerCertSha256 != null && !opts.managerCertSha256.isEmpty();
                 if (opts.seedDataFile != null) {
@@ -1574,6 +1813,66 @@ public final class Cloner {
                     }
                     if (opts.biometricLock) {
                         upsertMetaStr(ax, "io.openappcc.BIOMETRIC_LOCK", "true");
+                        hookReady = true;
+                    }
+                    if (opts.confirmExit) {
+                        upsertMetaStr(ax, "io.openappcc.CONFIRM_EXIT", "true");
+                        hookReady = true;
+                    }
+                    if (opts.statusBarColor != null && !opts.statusBarColor.trim().isEmpty()) {
+                        upsertMetaStr(ax, "io.openappcc.STATUS_BAR_COLOR", opts.statusBarColor.trim());
+                        hookReady = true;
+                    }
+                    if (opts.navBarColor != null && !opts.navBarColor.trim().isEmpty()) {
+                        upsertMetaStr(ax, "io.openappcc.NAV_BAR_COLOR", opts.navBarColor.trim());
+                        hookReady = true;
+                    }
+                    if (opts.screenBrightness >= 1 && opts.screenBrightness <= 100) {
+                        upsertMetaStr(ax, "io.openappcc.BRIGHTNESS", String.valueOf(opts.screenBrightness));
+                        hookReady = true;
+                    }
+                    if (opts.fontScalePct != 100 && opts.fontScalePct >= 75 && opts.fontScalePct <= 150) {
+                        upsertMetaStr(ax, "io.openappcc.FONT_SCALE", String.valueOf(opts.fontScalePct));
+                        hookReady = true;
+                    }
+                    if (opts.welcomeMessage != null && !opts.welcomeMessage.trim().isEmpty()) {
+                        upsertMetaStr(ax, "io.openappcc.WELCOME_MSG", opts.welcomeMessage.trim());
+                        hookReady = true;
+                    }
+                    if (opts.customUserAgent != null && !opts.customUserAgent.trim().isEmpty()) {
+                        upsertMetaStr(ax, "io.openappcc.USER_AGENT", opts.customUserAgent.trim());
+                        hookReady = true;
+                    }
+                    if (opts.expiryDate != null && !opts.expiryDate.trim().isEmpty()) {
+                        upsertMetaStr(ax, "io.openappcc.EXPIRY_DATE", opts.expiryDate.trim());
+                        hookReady = true;
+                    }
+                    if (opts.incognitoKeyboard) {
+                        upsertMetaStr(ax, "io.openappcc.INCOGNITO_KB", "true");
+                        hookReady = true;
+                    }
+                    if (opts.minimizeOnBack) {
+                        upsertMetaStr(ax, "io.openappcc.MINIMIZE_BACK", "true");
+                        hookReady = true;
+                    }
+                    if (opts.exitTimerMinutes > 0) {
+                        upsertMetaStr(ax, "io.openappcc.EXIT_TIMER_MIN", String.valueOf(opts.exitTimerMinutes));
+                        hookReady = true;
+                    }
+                    if (opts.muteNotifications) {
+                        upsertMetaStr(ax, "io.openappcc.MUTE_NOTIFS", "true");
+                        hookReady = true;
+                    }
+                    if (opts.ignoreCrashes) {
+                        upsertMetaStr(ax, "io.openappcc.IGNORE_CRASHES", "true");
+                        hookReady = true;
+                    }
+                    if (opts.disableStrictMode) {
+                        upsertMetaStr(ax, "io.openappcc.NO_STRICT_MODE", "true");
+                        hookReady = true;
+                    }
+                    if (opts.clipboardTimeoutSec > 0) {
+                        upsertMetaStr(ax, "io.openappcc.CLIPBOARD_TIMEOUT", String.valueOf(opts.clipboardTimeoutSec));
                         hookReady = true;
                     }
                     if (hasMgrCert) {
@@ -1758,6 +2057,10 @@ public final class Cloner {
                 if (opts.noAppDefaults) disableAppDefaults(ax);
                 if (opts.noWearable) disableWearable(ax);
                 if (opts.noCrashReporters) disableCrashReporters(ax);
+                if (opts.disableCustomTabs) disableCustomTabs(ax);
+                if (opts.documentLaunchMode != null && !opts.documentLaunchMode.trim().isEmpty()) {
+                    setDocumentLaunchMode(ax, opts.documentLaunchMode);
+                }
                 if (opts.trustUserCa) {
                     Axml.Node nscApp = ax.element("application");
                     Axml.Attr nscAttr = nscApp != null ? Axml.attr(nscApp, "networkSecurityConfig") : null;
@@ -1781,7 +2084,9 @@ public final class Cloner {
             byte[] newManifest = ax.toBytes();
 
             Map<String, byte[]> iconPatches = new LinkedHashMap<>();
-            boolean wantsIconEdit = opts.tintIcon || opts.badgeIcon || opts.flipIcon || (opts.rotateIcon % 360 != 0)
+            boolean wantsIconEdit = opts.tintIcon || opts.badgeIcon || opts.flipIcon || opts.flipIconVertical
+                    || opts.invertIcon || opts.iconSaturation != 100
+                    || (opts.rotateIcon % 360 != 0)
                     || opts.iconPadding > 0
                     || (opts.customIconFile != null && opts.customIconFile.isFile())
                     || (opts.badgeText != null && !opts.badgeText.trim().isEmpty());
@@ -1795,8 +2100,10 @@ public final class Cloner {
                 outFile.getParentFile().mkdirs();
             }
             unsignedFile = new File(outFile.getParentFile(), outFile.getName() + ".unsigned");
-            Counting counting = new Counting(new BufferedOutputStream(new FileOutputStream(unsignedFile), 1 << 16));
+            unsignedRaw = new FileOutputStream(unsignedFile);
+            Counting counting = new Counting(new BufferedOutputStream(unsignedRaw, 1 << 16));
             out = new ZipOutputStream(counting);
+            unsignedRaw = null;
             out.setLevel(9);
 
             byte[] copyBuf = new byte[65536];
@@ -1848,8 +2155,11 @@ public final class Cloner {
                 boolean isDexFile = name.matches("classes\\d*\\.dex");
                 if (isDexFile) {
                     String num = name.substring(7, name.length() - 4);
-                    int idx = num.isEmpty() ? 1 : Integer.parseInt(num);
-                    if (idx > maxDexIdx) maxDexIdx = idx;
+                    try {
+                        int idx = num.isEmpty() ? 1 : Integer.parseInt(num);
+                        if (idx > maxDexIdx) maxDexIdx = idx;
+                    } catch (NumberFormatException ignored) {
+                    }
                 }
 
                 boolean isManifest = "AndroidManifest.xml".equals(name);
@@ -1869,7 +2179,7 @@ public final class Cloner {
                     try (InputStream in = zip.getInputStream(e)) {
                         data = readAll(in);
                     }
-                    if (Dex.isBootstrapHookDex(data)) {
+                    if (data.length > 0 && Dex.isBootstrapHookDex(data)) {
                         if (hookReady && opts.hookDex != null) {
                             data = opts.hookDex;
                             replacedHookDex = true;
@@ -1881,13 +2191,16 @@ public final class Cloner {
                             for (byte b : dg) hex.append(String.format(Locale.US, "%02x", b & 0xff));
                             dexFileSha1.put(name, hex.toString());
                         }
-                    } else if (isDex) {
+                    } else if (isDex && data.length > 0) {
                         Result.stage = "dex " + name;
                         Dex.Result dr = Dex.patch(data, oldPackage, newPackage, result.forcedPairs,
                                 opts.renameClasses, protectedClasses, authorityNames, queriedPackages);
                         data = dr.bytes;
                         result.dexStringsPatched += dr.replaced;
                         result.dexStringsSkipped += dr.skipped;
+                        if (dr.warning != null && !dr.warning.isEmpty()) {
+                            result.warnings.add(name + ": " + dr.warning);
+                        }
                         if (hasDexMeta) {
                             java.security.MessageDigest sha1 = java.security.MessageDigest.getInstance("SHA-1");
                             byte[] dg = sha1.digest(data);
@@ -1901,11 +2214,16 @@ public final class Cloner {
                     try (InputStream in = zip.getInputStream(e)) {
                         data = readAll(in);
                     }
-                    Dex.Result dr = Dex.patch(data, oldPackage, newPackage, result.forcedPairs,
-                            opts.renameClasses, protectedClasses, authorityNames, queriedPackages);
-                    data = dr.bytes;
-                    result.dexStringsPatched += dr.replaced;
-                    result.dexStringsSkipped += dr.skipped;
+                    if (data.length > 0) {
+                        Dex.Result dr = Dex.patch(data, oldPackage, newPackage, result.forcedPairs,
+                                opts.renameClasses, protectedClasses, authorityNames, queriedPackages);
+                        data = dr.bytes;
+                        result.dexStringsPatched += dr.replaced;
+                        result.dexStringsSkipped += dr.skipped;
+                        if (dr.warning != null && !dr.warning.isEmpty()) {
+                            result.warnings.add(name + ": " + dr.warning);
+                        }
+                    }
                     if (hasDexMeta) {
                         java.security.MessageDigest sha1 = java.security.MessageDigest.getInstance("SHA-1");
                         byte[] dg = sha1.digest(data);
@@ -1919,7 +2237,7 @@ public final class Cloner {
                         data = nscOverride;
                     } else {
                         try (InputStream in = zip.getInputStream(e)) {
-                            data = patchResXml(readAll(in), oldPackage, newPackage, opts.renameClasses);
+                            data = patchResXml(readAll(in), oldPackage, newPackage, opts.renameClasses, queriedPackages);
                         }
                     }
                 }
@@ -2036,11 +2354,12 @@ public final class Cloner {
                     .setInputApk(unsignedFile)
                     .setOutputApk(outFile)
                     .setV1SigningEnabled(true)
-                    .setV2SigningEnabled(true)
-                    .setV3SigningEnabled(true)
+                    .setV2SigningEnabled(!opts.v1SigningOnly)
+                    .setV3SigningEnabled(!opts.v1SigningOnly)
                     .build()
                     .sign();
             Result.stage = "signed";
+            signedOk = true;
             if (!unsignedFile.delete()) unsignedFile.deleteOnExit();
 
             result.file = outFile;
@@ -2049,6 +2368,12 @@ public final class Cloner {
             if (out != null) {
                 try {
                     out.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (unsignedRaw != null) {
+                try {
+                    unsignedRaw.close();
                 } catch (Exception ignored) {
                 }
             }
@@ -2063,6 +2388,9 @@ public final class Cloner {
             }
             if (seedTempFile != null && seedTempFile.exists() && !seedTempFile.delete()) {
                 seedTempFile.deleteOnExit();
+            }
+            if (!signedOk && !outExistedBefore && outFile != null && outFile.exists() && !outFile.delete()) {
+                outFile.deleteOnExit();
             }
         }
     }

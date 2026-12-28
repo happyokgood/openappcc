@@ -1,7 +1,12 @@
 package io.openappcc.hook;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Application;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -15,24 +20,34 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.Parcelable;
+import android.os.StrictMode;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.provider.DocumentsContract.Root;
 import android.provider.DocumentsProvider;
 import android.provider.Settings;
 import android.util.Base64;
+import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
+import android.widget.EditText;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -42,22 +57,33 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -74,85 +100,271 @@ public final class BootstrapProvider extends ContentProvider {
     private static final String META_NAME = "__openappcc_meta.properties";
     private static final String SEED_ASSET = "openappcc_seed.zip";
     private static final String SEED_MARKER = ".openappcc_seeded";
+    private static final String SEED_LOCK_FILE = ".openappcc_seed.lock";
+    private static final int IME_FLAG_NO_PERSONALIZED_LEARNING = 0x01000000;
+    private static final int MAX_MAIN_LOOP_RECOVERIES = 8;
+
+    private static final Object SEED_LOCK = new Object();
+    private static final AtomicBoolean sWelcomeShown = new AtomicBoolean(false);
+    private static final AtomicBoolean sExitTimerScheduled = new AtomicBoolean(false);
+    private static final AtomicInteger sMainCrashCount = new AtomicInteger(0);
 
     private static volatile Thread.UncaughtExceptionHandler sCrashWrapper;
+    private static volatile boolean sIgnoreCrashes;
     private static volatile Object sRealPm;
+    private static volatile Signature[] sOrigSig;
     private static volatile String sManagerCert;
     private static volatile String sOrigPkg;
     private static volatile String sClonedPkg;
+    private static volatile Object sClipListener;
+    private static volatile WeakReference<Activity> sLatestActivity = new WeakReference<>(null);
+
+    @SuppressWarnings("deprecation")
+    private static String getMetaString(Bundle meta, String key) {
+        if (meta == null || key == null) return null;
+        try {
+            Object v = meta.get(key);
+            return v != null ? String.valueOf(v) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean getMetaBool(Bundle meta, String key) {
+        return "true".equalsIgnoreCase(getMetaString(meta, key));
+    }
+
+    private static int getMetaInt(Bundle meta, String key, int defVal) {
+        String s = getMetaString(meta, key);
+        if (s == null) return defVal;
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Throwable ignored) {
+            return defVal;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Integer parseColorMeta(Bundle meta, String key) {
+        if (meta == null || key == null) return null;
+        try {
+            Object raw = meta.get(key);
+            if (raw == null) return null;
+            if (raw instanceof Integer) return (Integer) raw;
+            String s = String.valueOf(raw).trim();
+            if (s.isEmpty()) return null;
+            return Color.parseColor(s);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     @Override
     public boolean onCreate() {
+        try {
+            if (Build.VERSION.SDK_INT >= 28 && android.os.Process.isIsolated()) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
         Context ctx = getContext();
         if (ctx == null) return true;
+        String clonedPkg = null;
         try {
-            String clonedPkg = ctx.getPackageName();
+            clonedPkg = ctx.getPackageName();
             sClonedPkg = clonedPkg;
-            installCrashLogger(ctx, clonedPkg);
+        } catch (Throwable ignored) {
+        }
+        if (clonedPkg == null) return true;
+
+        try {
+            installCrashLogger(ctx, clonedPkg, false);
+        } catch (Throwable ignored) {
+        }
+
+        Bundle meta = null;
+        try {
             ApplicationInfo ai = ctx.getPackageManager()
                     .getApplicationInfo(clonedPkg, PackageManager.GET_META_DATA);
-            Bundle meta = ai != null ? ai.metaData : null;
-            if (meta != null) {
-                String origPkg = meta.getString("io.openappcc.ORIGINAL");
-                String mgrCert = meta.getString("io.openappcc.MANAGER_CERT");
-                sOrigPkg = origPkg;
-                sManagerCert = (mgrCert != null && !mgrCert.isEmpty()) ? mgrCert.toLowerCase(Locale.US) : null;
+            meta = ai != null ? ai.metaData : null;
+        } catch (Throwable ignored) {
+        }
+        if (meta == null) return true;
 
-                unpackSeedIfNeeded(ctx, clonedPkg, origPkg);
+        String origPkg = null;
+        try {
+            origPkg = getMetaString(meta, "io.openappcc.ORIGINAL");
+            String mgrCert = getMetaString(meta, "io.openappcc.MANAGER_CERT");
+            sOrigPkg = origPkg;
+            sManagerCert = (mgrCert != null && !mgrCert.isEmpty()) ? mgrCert.toLowerCase(Locale.US) : null;
+        } catch (Throwable ignored) {
+        }
 
-                String sigB64 = meta.getString("io.openappcc.ORIGINAL_SIG");
-                String fakeAndroidId = meta.getString("io.openappcc.ANDROID_ID");
-                if ((sigB64 != null && !sigB64.isEmpty()) || (fakeAndroidId != null && !fakeAndroidId.isEmpty())) {
-                    unsealHiddenApis();
+        boolean ignoreCrashes = false;
+        try {
+            ignoreCrashes = getMetaBool(meta, "io.openappcc.IGNORE_CRASHES");
+            if (ignoreCrashes) {
+                installCrashLogger(ctx, clonedPkg, true);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            if (getMetaBool(meta, "io.openappcc.NO_STRICT_MODE")) {
+                disableStrictMode();
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            unpackSeedIfNeeded(ctx, clonedPkg, origPkg);
+        } catch (Throwable ignored) {
+        }
+
+        String sigB64 = null;
+        String fakeAndroidId = null;
+        try {
+            sigB64 = getMetaString(meta, "io.openappcc.ORIGINAL_SIG");
+            fakeAndroidId = getMetaString(meta, "io.openappcc.ANDROID_ID");
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            if ((sigB64 != null && !sigB64.isEmpty()) || (fakeAndroidId != null && !fakeAndroidId.isEmpty())) {
+                unsealHiddenApis();
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            if (sigB64 != null && !sigB64.isEmpty()) {
+                byte[] sigBytes = Base64.decode(sigB64, Base64.DEFAULT);
+                if (sigBytes != null && sigBytes.length > 0) {
+                    Signature[] fakeSigs = new Signature[]{new Signature(sigBytes)};
+                    sOrigSig = fakeSigs;
+                    installPmHook(ctx, clonedPkg, origPkg, fakeSigs);
                 }
-                if (sigB64 != null && !sigB64.isEmpty()) {
-                    byte[] sigBytes = Base64.decode(sigB64, Base64.DEFAULT);
-                    installPmHook(ctx, clonedPkg, origPkg, new Signature[]{new Signature(sigBytes)});
-                }
+            }
+        } catch (Throwable ignored) {
+        }
 
-                if (fakeAndroidId != null && !fakeAndroidId.isEmpty()) {
-                    installAndroidIdHook(fakeAndroidId);
-                }
+        try {
+            if (fakeAndroidId != null && !fakeAndroidId.isEmpty()) {
+                installAndroidIdHook(fakeAndroidId);
+            }
+        } catch (Throwable ignored) {
+        }
 
-                String customModel = meta.getString("io.openappcc.BUILD_MODEL");
-                if (customModel != null && !customModel.isEmpty()) {
-                    applyBuildModel(customModel);
-                }
+        try {
+            String customModel = getMetaString(meta, "io.openappcc.BUILD_MODEL");
+            if (customModel != null && !customModel.isEmpty()) {
+                applyBuildModel(customModel);
+            }
+        } catch (Throwable ignored) {
+        }
 
-                String buildProps = meta.getString("io.openappcc.BUILD_PROPS");
-                if (buildProps != null && !buildProps.isEmpty()) {
-                    applyBuildProps(buildProps);
-                }
+        try {
+            String buildProps = getMetaString(meta, "io.openappcc.BUILD_PROPS");
+            if (buildProps != null && !buildProps.isEmpty()) {
+                applyBuildProps(buildProps);
+            }
+        } catch (Throwable ignored) {
+        }
 
-                String jvmProxy = meta.getString("io.openappcc.JVM_PROXY");
-                if (jvmProxy != null && !jvmProxy.isEmpty()) {
-                    applyJvmProxy(jvmProxy);
-                }
+        try {
+            String jvmProxy = getMetaString(meta, "io.openappcc.JVM_PROXY");
+            if (jvmProxy != null && !jvmProxy.isEmpty()) {
+                applyJvmProxy(jvmProxy);
+            }
+        } catch (Throwable ignored) {
+        }
 
-                if ("true".equalsIgnoreCase(meta.getString("io.openappcc.WEBVIEW_DEBUG"))) {
-                    enableWebViewDebug();
-                }
+        try {
+            String userAgent = getMetaString(meta, "io.openappcc.USER_AGENT");
+            if (userAgent != null && !userAgent.isEmpty()) {
+                applyUserAgent(userAgent);
+            }
+        } catch (Throwable ignored) {
+        }
 
-                String localeTag = meta.getString("io.openappcc.LOCALE");
-                Locale customLocale = (localeTag != null && !localeTag.isEmpty())
-                        ? Locale.forLanguageTag(localeTag.replace('_', '-')) : null;
+        try {
+            if (getMetaBool(meta, "io.openappcc.WEBVIEW_DEBUG")) {
+                enableWebViewDebug();
+            }
+        } catch (Throwable ignored) {
+        }
+
+        Locale customLocale = null;
+        try {
+            String localeTag = getMetaString(meta, "io.openappcc.LOCALE");
+            if (localeTag != null && !localeTag.isEmpty()) {
+                customLocale = Locale.forLanguageTag(localeTag.replace('_', '-'));
                 if (customLocale != null) {
                     applyLocale(ctx, customLocale);
                 }
+            }
+        } catch (Throwable ignored) {
+        }
 
-                String shotMode = meta.getString("io.openappcc.SCREENSHOTS");
-                boolean keepScreenOn = "true".equalsIgnoreCase(meta.getString("io.openappcc.KEEP_SCREEN_ON"));
-                boolean immersiveMode = "true".equalsIgnoreCase(meta.getString("io.openappcc.IMMERSIVE"));
-                boolean clearOnExit = "true".equalsIgnoreCase(meta.getString("io.openappcc.CLEAR_ON_EXIT"));
-                boolean forceCloseOnExit = "true".equalsIgnoreCase(meta.getString("io.openappcc.FORCE_CLOSE_EXIT"));
-                String lockPinHash = meta.getString("io.openappcc.LOCK_PIN_HASH");
-                boolean biometricLock = "true".equalsIgnoreCase(meta.getString("io.openappcc.BIOMETRIC_LOCK"));
-                Context appCtx = ctx.getApplicationContext();
-                if (appCtx instanceof Application) {
-                    registerLifecycle((Application) appCtx, clonedPkg, customLocale, shotMode,
-                            keepScreenOn, immersiveMode, clearOnExit, forceCloseOnExit,
-                            lockPinHash, biometricLock);
-                }
+        float fontScale = 0f;
+        try {
+            int fontScalePct = getMetaInt(meta, "io.openappcc.FONT_SCALE", 100);
+            if (fontScalePct != 100 && fontScalePct >= 75 && fontScalePct <= 150) {
+                fontScale = fontScalePct / 100f;
+                applyFontScale(ctx, fontScale);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            int clipTimeoutSec = getMetaInt(meta, "io.openappcc.CLIPBOARD_TIMEOUT", 0);
+            if (clipTimeoutSec > 0) {
+                installClipboardTimeout(ctx, clipTimeoutSec);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        boolean muteNotifs = false;
+        try {
+            muteNotifs = getMetaBool(meta, "io.openappcc.MUTE_NOTIFS");
+            if (muteNotifs) {
+                muteNotifications(ctx);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            int exitTimerMin = getMetaInt(meta, "io.openappcc.EXIT_TIMER_MIN", 0);
+            if (exitTimerMin > 0) {
+                scheduleExitTimerOnce(exitTimerMin);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            String shotMode = getMetaString(meta, "io.openappcc.SCREENSHOTS");
+            boolean keepScreenOn = getMetaBool(meta, "io.openappcc.KEEP_SCREEN_ON");
+            boolean immersiveMode = getMetaBool(meta, "io.openappcc.IMMERSIVE");
+            boolean clearOnExit = getMetaBool(meta, "io.openappcc.CLEAR_ON_EXIT");
+            boolean forceCloseOnExit = getMetaBool(meta, "io.openappcc.FORCE_CLOSE_EXIT");
+            String lockPinHash = getMetaString(meta, "io.openappcc.LOCK_PIN_HASH");
+            boolean biometricLock = getMetaBool(meta, "io.openappcc.BIOMETRIC_LOCK");
+            boolean confirmExit = getMetaBool(meta, "io.openappcc.CONFIRM_EXIT");
+            boolean minimizeOnBack = getMetaBool(meta, "io.openappcc.MINIMIZE_BACK");
+            Integer statusBarColor = parseColorMeta(meta, "io.openappcc.STATUS_BAR_COLOR");
+            Integer navBarColor = parseColorMeta(meta, "io.openappcc.NAV_BAR_COLOR");
+            int brightnessPct = getMetaInt(meta, "io.openappcc.BRIGHTNESS", -1);
+            String welcomeMsg = getMetaString(meta, "io.openappcc.WELCOME_MSG");
+            String expiryDate = getMetaString(meta, "io.openappcc.EXPIRY_DATE");
+            boolean incognitoKb = getMetaBool(meta, "io.openappcc.INCOGNITO_KB");
+
+            Context appCtx = ctx.getApplicationContext();
+            if (appCtx instanceof Application) {
+                registerLifecycle((Application) appCtx, clonedPkg, customLocale, shotMode,
+                        keepScreenOn, immersiveMode, clearOnExit, forceCloseOnExit,
+                        lockPinHash, biometricLock, confirmExit, minimizeOnBack,
+                        statusBarColor, navBarColor, brightnessPct, fontScale,
+                        welcomeMsg, expiryDate, incognitoKb, muteNotifs, ignoreCrashes);
             }
         } catch (Throwable ignored) {
         }
@@ -202,7 +414,7 @@ public final class BootstrapProvider extends ContentProvider {
         Field sPmField = atClass.getDeclaredField("sPackageManager");
         sPmField.setAccessible(true);
         Object realPm = sPmField.get(null);
-        if (realPm == null) return;
+        if (realPm == null || Proxy.isProxyClass(realPm.getClass())) return;
         sRealPm = realPm;
 
         Class<?> iPmClass = Class.forName("android.content.pm.IPackageManager");
@@ -256,7 +468,7 @@ public final class BootstrapProvider extends ContentProvider {
         private Object invokeReal(Method method, Object[] args) throws Throwable {
             try {
                 return method.invoke(real, args);
-            } catch (java.lang.reflect.InvocationTargetException ite) {
+            } catch (InvocationTargetException ite) {
                 Throwable cause = ite.getTargetException();
                 throw cause != null ? cause : ite;
             }
@@ -275,81 +487,114 @@ public final class BootstrapProvider extends ContentProvider {
 
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-            String name = method.getName();
-            boolean isPkgInfo = "getPackageInfo".equals(name) || "getPackageInfoVersioned".equals(name);
-            boolean isAppInfo = "getApplicationInfo".equals(name);
-            boolean isInstaller = "getInstallerPackageName".equals(name) || "getInstallSourceInfo".equals(name);
-            if ((isPkgInfo || isAppInfo || isInstaller) && args != null && args.length > 0) {
-                String reqPkg = extractPkg(args[0]);
-                if (clonedPkg.equals(reqPkg)) {
-                    Object res = invokeReal(method, args);
-                    return postProcess(name, isPkgInfo, res);
-                }
-                if (origPkg != null && origPkg.equals(reqPkg) && !origPkg.equals(clonedPkg)) {
-                    Object res = null;
-                    boolean notFound = false;
-                    try {
-                        res = invokeReal(method, args);
-                    } catch (PackageManager.NameNotFoundException e) {
-                        notFound = true;
+            try {
+                String name = method.getName();
+                boolean hasSpoofSig = fakeSigs != null && fakeSigs.length > 0;
+                if (hasSpoofSig && args != null) {
+                    if ("checkSignatures".equals(name) && args.length >= 2) {
+                        Object a0 = args[0], a1 = args[1];
+                        int myUid = android.os.Process.myUid();
+                        boolean bothTargetPkgs = matchesTarget(a0, clonedPkg, origPkg) && matchesTarget(a1, clonedPkg, origPkg);
+                        boolean bothMyUid = (a0 instanceof Integer) && (a1 instanceof Integer)
+                                && ((Integer) a0) == myUid && ((Integer) a1) == myUid;
+                        if (bothTargetPkgs || bothMyUid) {
+                            return PackageManager.SIGNATURE_MATCH;
+                        }
+                    } else if ("checkUidSignatures".equals(name) && args.length >= 2) {
+                        int myUid = android.os.Process.myUid();
+                        if ((args[0] instanceof Integer) && (args[1] instanceof Integer)
+                                && ((Integer) args[0]) == myUid && ((Integer) args[1]) == myUid) {
+                            return PackageManager.SIGNATURE_MATCH;
+                        }
+                    } else if ("hasSigningCertificate".equals(name) && args.length >= 2
+                            && args[0] instanceof String && args[1] instanceof byte[]
+                            && matchesTarget(args[0], clonedPkg, origPkg)) {
+                        int type = (args.length >= 3 && args[2] instanceof Integer) ? (Integer) args[2] : -1;
+                        if (matchesFakeCert(fakeSigs, (byte[]) args[1], type)) {
+                            return Boolean.TRUE;
+                        }
+                    } else if ("hasUidSigningCertificate".equals(name) && args.length >= 2
+                            && args[0] instanceof Integer && ((Integer) args[0]) == android.os.Process.myUid()
+                            && args[1] instanceof byte[]) {
+                        int type = (args.length >= 3 && args[2] instanceof Integer) ? (Integer) args[2] : -1;
+                        if (matchesFakeCert(fakeSigs, (byte[]) args[1], type)) {
+                            return Boolean.TRUE;
+                        }
                     }
-                    if (!notFound && res != null) {
+                }
+
+                boolean isPkgInfo = "getPackageInfo".equals(name) || "getPackageInfoVersioned".equals(name);
+                boolean isAppInfo = "getApplicationInfo".equals(name);
+                boolean isInstaller = "getInstallerPackageName".equals(name) || "getInstallSourceInfo".equals(name);
+                if ((isPkgInfo || isAppInfo || isInstaller) && args != null && args.length > 0) {
+                    String reqPkg = extractPkg(args[0]);
+                    if (clonedPkg.equals(reqPkg)) {
+                        Object res = invokeReal(method, args);
+                        return postProcess(name, isPkgInfo, res);
+                    }
+                    if (origPkg != null && !origPkg.isEmpty() && origPkg.equals(reqPkg) && !origPkg.equals(clonedPkg)) {
+                        Object res = null;
+                        boolean notFound = false;
+                        try {
+                            res = invokeReal(method, args);
+                        } catch (PackageManager.NameNotFoundException e) {
+                            notFound = true;
+                        }
+                        if (!notFound && res != null) {
+                            return res;
+                        }
+                        Object[] retryArgs = args.clone();
+                        retryArgs[0] = withPkg(args[0], clonedPkg);
+                        res = postProcess(name, isPkgInfo, invokeReal(method, retryArgs));
+                        if (isPkgInfo && res instanceof PackageInfo) {
+                            PackageInfo pi = (PackageInfo) res;
+                            pi.packageName = origPkg;
+                            if (pi.applicationInfo != null) pi.applicationInfo.packageName = origPkg;
+                        } else if (isAppInfo && res instanceof ApplicationInfo) {
+                            ((ApplicationInfo) res).packageName = origPkg;
+                        }
                         return res;
                     }
-                    Object[] retryArgs = args.clone();
-                    retryArgs[0] = withPkg(args[0], clonedPkg);
-                    res = postProcess(name, isPkgInfo, invokeReal(method, retryArgs));
-                    if (isPkgInfo && res instanceof PackageInfo) {
-                        PackageInfo pi = (PackageInfo) res;
-                        pi.packageName = origPkg;
-                        if (pi.applicationInfo != null) pi.applicationInfo.packageName = origPkg;
-                    } else if (isAppInfo && res instanceof ApplicationInfo) {
-                        ((ApplicationInfo) res).packageName = origPkg;
+                }
+                Object res = invokeReal(method, args);
+                if (isPkgInfo && res instanceof PackageInfo) {
+                    PackageInfo pi = (PackageInfo) res;
+                    if (matchesTarget(pi.packageName, clonedPkg, origPkg)) {
+                        patchSignatures(pi, fakeSigs);
                     }
-                    return res;
                 }
+                return res;
+            } catch (InvocationTargetException ite) {
+                Throwable cause = ite.getTargetException();
+                throw cause != null ? cause : ite;
             }
-            Object res = invokeReal(method, args);
-            if (isPkgInfo && res instanceof PackageInfo) {
-                PackageInfo pi = (PackageInfo) res;
-                if (matchesTarget(pi.packageName, clonedPkg, origPkg)) {
-                    patchSignatures(pi, fakeSigs);
-                }
-            } else if ("checkSignatures".equals(name) && args != null && args.length >= 2) {
-                Object a0 = args[0], a1 = args[1];
-                int myUid = android.os.Process.myUid();
-                boolean bothTargetPkgs = matchesTarget(a0, clonedPkg, origPkg) && matchesTarget(a1, clonedPkg, origPkg);
-                boolean bothMyUid = (a0 instanceof Integer) && (a1 instanceof Integer)
-                        && ((Integer) a0) == myUid && ((Integer) a1) == myUid;
-                if (bothTargetPkgs || bothMyUid) {
-                    return PackageManager.SIGNATURE_MATCH;
-                }
-            } else if ("hasSigningCertificate".equals(name) && args != null && args.length >= 2
-                    && args[0] instanceof String && args[1] instanceof byte[]
-                    && matchesTarget(args[0], clonedPkg, origPkg)
-                    && matchesFakeCert(fakeSigs, (byte[]) args[1])) {
-                return true;
-            } else if ("hasUidSigningCertificate".equals(name) && args != null && args.length >= 2
-                    && args[0] instanceof Integer && ((Integer) args[0]) == android.os.Process.myUid()
-                    && args[1] instanceof byte[]
-                    && matchesFakeCert(fakeSigs, (byte[]) args[1])) {
-                return true;
-            }
-            return res;
         }
     }
 
     private static boolean matchesTarget(Object pkg, String clonedPkg, String origPkg) {
-        return clonedPkg.equals(pkg) || (origPkg != null && origPkg.equals(pkg));
+        return clonedPkg.equals(pkg) || (origPkg != null && !origPkg.isEmpty() && origPkg.equals(pkg));
     }
 
-    private static boolean matchesFakeCert(Signature[] fakeSigs, byte[] target) {
+    private static boolean matchesFakeCert(Signature[] fakeSigs, byte[] target, int type) {
+        if (fakeSigs == null || target == null) return false;
         for (Signature s : fakeSigs) {
-            if (java.util.Arrays.equals(s.toByteArray(), target)) return true;
-            try {
-                byte[] sha = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray());
-                if (java.util.Arrays.equals(sha, target)) return true;
-            } catch (Throwable ignored) {
+            if (s == null) continue;
+            byte[] raw = s.toByteArray();
+            if (type == 0) {
+                if (Arrays.equals(raw, target)) return true;
+            } else if (type == 1) {
+                try {
+                    byte[] sha = MessageDigest.getInstance("SHA-256").digest(raw);
+                    if (Arrays.equals(sha, target)) return true;
+                } catch (Throwable ignored) {
+                }
+            } else {
+                if (Arrays.equals(raw, target)) return true;
+                try {
+                    byte[] sha = MessageDigest.getInstance("SHA-256").digest(raw);
+                    if (Arrays.equals(sha, target)) return true;
+                } catch (Throwable ignored) {
+                }
             }
         }
         return false;
@@ -718,6 +963,44 @@ public final class BootstrapProvider extends ContentProvider {
         }
     }
 
+    private static void disableStrictMode() {
+        try {
+            StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.LAX);
+        } catch (Throwable ignored) {
+        }
+        try {
+            StrictMode.setVmPolicy(StrictMode.VmPolicy.LAX);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyUserAgent(String ua) {
+        if (ua == null || ua.isEmpty()) return;
+        try {
+            System.setProperty("http.agent", ua);
+        } catch (Throwable ignored) {
+        }
+        try {
+            System.setProperty("http.useragent", ua);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> ws = Class.forName("android.webkit.WebSettings");
+            for (String fn : new String[]{"sDefaultUserAgent", "DEFAULT_USER_AGENT"}) {
+                try {
+                    Field f = ws.getDeclaredField(fn);
+                    f.setAccessible(true);
+                    if (f.getType() == String.class) {
+                        f.set(null, ua);
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void enableWebViewDebug() {
         try {
             Class<?> wv = Class.forName("android.webkit.WebView");
@@ -736,33 +1019,199 @@ public final class BootstrapProvider extends ContentProvider {
         }
         Resources res = ctx.getResources();
         if (res != null) {
-            Configuration cfg = new Configuration(res.getConfiguration());
+            Configuration cur = res.getConfiguration();
+            Locale curLoc = (cur.getLocales() != null && !cur.getLocales().isEmpty())
+                    ? cur.getLocales().get(0) : cur.locale;
+            if (loc.equals(curLoc)) return;
+            Configuration cfg = new Configuration(cur);
             cfg.setLocale(loc);
             res.updateConfiguration(cfg, res.getDisplayMetrics());
         }
     }
 
-    private static void installCrashLogger(Context ctx, String clonedPkg) {
+    @SuppressWarnings("deprecation")
+    private static void applyFontScale(Context ctx, float scale) {
+        if (ctx == null || scale <= 0f) return;
+        Resources res = ctx.getResources();
+        if (res == null) return;
+        Configuration cfg = new Configuration(res.getConfiguration());
+        if (Math.abs(cfg.fontScale - scale) < 0.001f) return;
+        cfg.fontScale = scale;
+        DisplayMetrics dm = res.getDisplayMetrics();
+        if (dm != null) {
+            dm.scaledDensity = scale * dm.density;
+        }
+        res.updateConfiguration(cfg, dm);
+    }
+
+    private static void installClipboardTimeout(Context ctx, int timeoutSec) {
+        if (timeoutSec <= 0 || ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        final long delayMs = Math.min((long) timeoutSec, 86400L) * 1000L;
+        final Handler handler = new Handler(Looper.getMainLooper());
+        handler.post(() -> {
+            try {
+                if (sClipListener != null) return;
+                final ClipboardManager cm = (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null) return;
+                final boolean[] clearing = {false};
+                final Runnable clearTask = () -> {
+                    try {
+                        clearing[0] = true;
+                        if (Build.VERSION.SDK_INT >= 28) {
+                            try {
+                                cm.clearPrimaryClip();
+                            } catch (Throwable ignored) {
+                                cm.setPrimaryClip(ClipData.newPlainText("", ""));
+                            }
+                        } else {
+                            cm.setPrimaryClip(ClipData.newPlainText("", ""));
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        handler.postDelayed(() -> clearing[0] = false, 200L);
+                    }
+                };
+                ClipboardManager.OnPrimaryClipChangedListener listener = () -> {
+                    try {
+                        if (clearing[0]) return;
+                        handler.removeCallbacks(clearTask);
+                        handler.postDelayed(clearTask, delayMs);
+                    } catch (Throwable ignored) {
+                    }
+                };
+                sClipListener = listener;
+                cm.addPrimaryClipChangedListener(listener);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private static void silenceNotificationChannelsApi26(NotificationManager nm) {
+        if (Build.VERSION.SDK_INT < 26 || nm == null) return;
         try {
+            List<NotificationChannel> channels = nm.getNotificationChannels();
+            if (channels == null) return;
+            for (NotificationChannel ch : channels) {
+                if (ch == null || ch.getImportance() == NotificationManager.IMPORTANCE_NONE) continue;
+                try {
+                    ch.setSound(null, null);
+                    ch.enableVibration(false);
+                    ch.enableLights(false);
+                    ch.setImportance(NotificationManager.IMPORTANCE_NONE);
+                    nm.createNotificationChannel(ch);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void muteNotifications(Context ctx) {
+        if (ctx == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancelAll();
+                if (Build.VERSION.SDK_INT >= 26) {
+                    silenceNotificationChannelsApi26(nm);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void scheduleExitTimerOnce(int minutes) {
+        if (minutes <= 0) return;
+        if (!sExitTimerScheduled.compareAndSet(false, true)) return;
+        long delayMs = Math.min((long) minutes, 7L * 24L * 60L) * 60_000L;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            try {
+                Activity act = sLatestActivity.get();
+                if (act != null && !act.isFinishing()) {
+                    act.finishAffinity();
+                } else {
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                }
+            } catch (Throwable ignored) {
+                try {
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                } catch (Throwable ignored2) {
+                }
+            }
+        }, delayMs);
+    }
+
+    private static String formatCrash(String clonedPkg, Thread t, Throwable e) {
+        return "openappcc crash\npkg=" + clonedPkg + "\nsdk=" + Build.VERSION.SDK_INT
+                + "\nthread=" + (t != null ? t.getName() : "?")
+                + "\ntime=" + System.currentTimeMillis() + "\n\n"
+                + Log.getStackTraceString(e) + "\n";
+    }
+
+    private static void writeCrashLog(Context appCtx, String msg) {
+        try {
+            File ext = appCtx.getExternalFilesDir(null);
+            if (ext != null) {
+                try (FileOutputStream fos = new FileOutputStream(new File(ext, "openappcc_crash.txt"))) {
+                    fos.write(msg.getBytes(StandardCharsets.UTF_8));
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void installCrashLogger(Context ctx, String clonedPkg, boolean ignoreCrashes) {
+        try {
+            if (ignoreCrashes) {
+                sIgnoreCrashes = true;
+            }
             Thread.UncaughtExceptionHandler cur = Thread.getDefaultUncaughtExceptionHandler();
             if (cur == sCrashWrapper && sCrashWrapper != null) return;
             final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
             final Thread.UncaughtExceptionHandler prev = cur;
             Thread.UncaughtExceptionHandler wrapper = (t, e) -> {
                 try {
-                    String msg = "openappcc crash\npkg=" + clonedPkg + "\nsdk=" + Build.VERSION.SDK_INT
-                            + "\nthread=" + (t != null ? t.getName() : "?")
-                            + "\ntime=" + System.currentTimeMillis() + "\n\n"
-                            + Log.getStackTraceString(e) + "\n";
+                    String msg = formatCrash(clonedPkg, t, e);
                     Log.e("openappcc.crash", msg);
-                    File ext = appCtx.getExternalFilesDir(null);
-                    if (ext != null) {
-                        try (FileOutputStream fos = new FileOutputStream(new File(ext, "openappcc_crash.txt"))) {
-                            fos.write(msg.getBytes(StandardCharsets.UTF_8));
-                        } catch (Throwable ignored) {
-                        }
-                    }
+                    writeCrashLog(appCtx, msg);
                 } catch (Throwable ignored) {
+                }
+                if (sIgnoreCrashes) {
+                    try {
+                        new Handler(Looper.getMainLooper()).post(() -> {
+                            try {
+                                Toast.makeText(appCtx, "Error ignored", Toast.LENGTH_SHORT).show();
+                            } catch (Throwable ignored) {
+                            }
+                        });
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        if (t != null && t == Looper.getMainLooper().getThread()) {
+                            int count = sMainCrashCount.incrementAndGet();
+                            Throwable lastErr = e;
+                            while (count <= MAX_MAIN_LOOP_RECOVERIES) {
+                                try {
+                                    Looper.loop();
+                                    return;
+                                } catch (Throwable loopErr) {
+                                    lastErr = loopErr;
+                                    try {
+                                        String nested = formatCrash(clonedPkg, t, loopErr);
+                                        Log.e("openappcc.crash", nested);
+                                        writeCrashLog(appCtx, nested);
+                                    } catch (Throwable ignored) {
+                                    }
+                                    count = sMainCrashCount.incrementAndGet();
+                                }
+                            }
+                            if (prev != null) prev.uncaughtException(t, lastErr);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return;
                 }
                 if (prev != null) prev.uncaughtException(t, e);
             };
@@ -890,28 +1339,209 @@ public final class BootstrapProvider extends ContentProvider {
         }
     }
 
+    private static boolean isExpired(String expiryDateStr) {
+        if (expiryDateStr == null || expiryDateStr.trim().isEmpty()) return false;
+        try {
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            sdf.setLenient(false);
+            Date expiry = sdf.parse(expiryDateStr.trim());
+            if (expiry == null) return false;
+            Date today = sdf.parse(sdf.format(new Date()));
+            return today != null && today.after(expiry);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void showExpiredDialog(Activity act, String expiryDateStr) {
+        if (act == null || act.isFinishing()) return;
+        try {
+            new AlertDialog.Builder(act)
+                    .setTitle("Clone Expired")
+                    .setMessage("This clone expired on " + expiryDateStr.trim() + ".")
+                    .setCancelable(false)
+                    .setPositiveButton("Exit", (d, w) -> act.finishAffinity())
+                    .show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final class BackKeyHandler implements InvocationHandler {
+        private final Window.Callback orig;
+        private final WeakReference<Activity> actRef;
+        private final boolean confirmExit;
+        private final boolean minimizeOnBack;
+        private long lastBackMs;
+
+        BackKeyHandler(Window.Callback orig, Activity act, boolean confirmExit, boolean minimizeOnBack) {
+            this.orig = orig;
+            this.actRef = new WeakReference<>(act);
+            this.confirmExit = confirmExit;
+            this.minimizeOnBack = minimizeOnBack;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            if ("dispatchKeyEvent".equals(method.getName()) && args != null && args.length == 1
+                    && args[0] instanceof KeyEvent) {
+                KeyEvent ev = (KeyEvent) args[0];
+                if (ev.getKeyCode() == KeyEvent.KEYCODE_BACK
+                        && ev.getAction() == KeyEvent.ACTION_UP
+                        && !ev.isCanceled()) {
+                    Activity act = actRef.get();
+                    if (act != null && !act.isFinishing() && act.isTaskRoot()) {
+                        try {
+                            if (confirmExit) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastBackMs > 2000L) {
+                                    lastBackMs = now;
+                                    Toast.makeText(act, "Press Back again to exit", Toast.LENGTH_SHORT).show();
+                                    return Boolean.TRUE;
+                                }
+                                lastBackMs = 0L;
+                                if (minimizeOnBack) {
+                                    act.moveTaskToBack(true);
+                                    return Boolean.TRUE;
+                                }
+                            } else if (minimizeOnBack) {
+                                act.moveTaskToBack(true);
+                                return Boolean.TRUE;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+            try {
+                return method.invoke(orig, args);
+            } catch (InvocationTargetException ite) {
+                Throwable cause = ite.getTargetException();
+                throw cause != null ? cause : ite;
+            }
+        }
+    }
+
+    private static void installBackCallback(Activity act, boolean confirmExit, boolean minimizeOnBack) {
+        if ((!confirmExit && !minimizeOnBack) || act == null) return;
+        try {
+            Window w = act.getWindow();
+            if (w == null) return;
+            Window.Callback cur = w.getCallback();
+            if (cur == null) return;
+            if (Proxy.isProxyClass(cur.getClass())
+                    && Proxy.getInvocationHandler(cur) instanceof BackKeyHandler) {
+                return;
+            }
+            Object wrapped = Proxy.newProxyInstance(
+                    Window.Callback.class.getClassLoader(),
+                    new Class<?>[]{Window.Callback.class},
+                    new BackKeyHandler(cur, act, confirmExit, minimizeOnBack));
+            w.setCallback((Window.Callback) wrapped);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyNoPersonalizedLearning(View v) {
+        if (Build.VERSION.SDK_INT < 26 || !(v instanceof EditText)) return;
+        try {
+            EditText et = (EditText) v;
+            int opts = et.getImeOptions();
+            if ((opts & IME_FLAG_NO_PERSONALIZED_LEARNING) == 0) {
+                et.setImeOptions(opts | IME_FLAG_NO_PERSONALIZED_LEARNING);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applySystemBarColors(Window w, Integer statusBarColor, Integer navBarColor) {
+        if (w == null || (statusBarColor == null && navBarColor == null)) return;
+        try {
+            w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            if (statusBarColor != null) {
+                w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+                w.setStatusBarColor(statusBarColor);
+            }
+            if (navBarColor != null) {
+                w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+                w.setNavigationBarColor(navBarColor);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private static void registerLifecycle(Application app, String clonedPkg, Locale loc, String shotMode,
                                           boolean keepScreenOn, boolean immersiveMode, boolean clearOnExit,
-                                          boolean forceCloseOnExit, String lockPinHash, boolean biometricLock) {
+                                          boolean forceCloseOnExit, String lockPinHash, boolean biometricLock,
+                                          boolean confirmExit, boolean minimizeOnBack,
+                                          Integer statusBarColor, Integer navBarColor, int brightnessPct,
+                                          float fontScale, String welcomeMsg, String expiryDate,
+                                          boolean incognitoKb, boolean muteNotifs, boolean ignoreCrashes) {
         final int[] startedCount = {0};
         final boolean hasPin = lockPinHash != null && !lockPinHash.isEmpty();
         final boolean needsLock = biometricLock || hasPin;
         final boolean[] unlocked = {false};
         final boolean[] gateShowing = {false};
+        final boolean hasWelcome = welcomeMsg != null && !welcomeMsg.isEmpty();
+        final boolean expired = isExpired(expiryDate);
+        final Map<Activity, Boolean> expiredShown = Collections.synchronizedMap(new WeakHashMap<>());
+        final Map<Window, Boolean> incognitoAttached = Collections.synchronizedMap(new WeakHashMap<>());
+
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             private void applyWindow(Activity act) {
-                installCrashLogger(act, clonedPkg);
-                if (loc != null) applyLocale(act, loc);
-                Window w = act.getWindow();
+                if (act == null) return;
+                try {
+                    installCrashLogger(act, clonedPkg, ignoreCrashes);
+                } catch (Throwable ignored) {
+                }
+                if (loc != null) {
+                    try {
+                        applyLocale(act, loc);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (fontScale > 0f) {
+                    try {
+                        applyFontScale(act, fontScale);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                Window w = null;
+                try {
+                    w = act.getWindow();
+                } catch (Throwable ignored) {
+                }
                 if (w == null) return;
-                if ("allow".equals(shotMode)) {
-                    w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                } else if ("block".equals(shotMode)) {
-                    w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                try {
+                    if ("allow".equals(shotMode)) {
+                        w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    } else if ("block".equals(shotMode)) {
+                        w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    }
+                } catch (Throwable ignored) {
                 }
                 if (keepScreenOn) {
-                    w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    try {
+                        w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (statusBarColor != null || navBarColor != null) {
+                    try {
+                        applySystemBarColors(w, statusBarColor, navBarColor);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (brightnessPct >= 1 && brightnessPct <= 100) {
+                    try {
+                        WindowManager.LayoutParams lp = w.getAttributes();
+                        if (lp != null) {
+                            lp.screenBrightness = Math.max(0.01f, Math.min(1.0f, brightnessPct / 100f));
+                            w.setAttributes(lp);
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
                 if (immersiveMode) {
                     try {
@@ -925,45 +1555,147 @@ public final class BootstrapProvider extends ContentProvider {
                             }
                         } else if (w.getDecorView() != null) {
                             w.getDecorView().setSystemUiVisibility(
-                                    android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                                            | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
-                                            | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                                            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                                            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                                            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+                                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (confirmExit || minimizeOnBack) {
+                    try {
+                        installBackCallback(act, confirmExit, minimizeOnBack);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (incognitoKb && Build.VERSION.SDK_INT >= 26) {
+                    try {
+                        if (!Boolean.TRUE.equals(incognitoAttached.get(w))) {
+                            View decor = w.getDecorView();
+                            if (decor != null) {
+                                ViewTreeObserver vto = decor.getViewTreeObserver();
+                                if (vto != null && vto.isAlive()) {
+                                    vto.addOnGlobalFocusChangeListener((oldFocus, newFocus) ->
+                                            applyNoPersonalizedLearning(newFocus));
+                                    incognitoAttached.put(w, Boolean.TRUE);
+                                    applyNoPersonalizedLearning(decor.findFocus());
+                                }
+                            }
                         }
                     } catch (Throwable ignored) {
                     }
                 }
             }
-            @Override public void onActivityCreated(Activity a, Bundle b) { applyWindow(a); }
-            @Override public void onActivityResumed(Activity a) {
-                applyWindow(a);
-                if (needsLock && !unlocked[0] && !gateShowing[0] && !a.isFinishing()) {
-                    gateShowing[0] = true;
-                    if (biometricLock) {
-                        showBiometricGate(a, lockPinHash, unlocked, gateShowing);
-                    } else {
-                        showPinGate(a, lockPinHash, unlocked, gateShowing);
+
+            @Override
+            public void onActivityCreated(Activity a, Bundle b) {
+                try {
+                    sLatestActivity = new WeakReference<>(a);
+                    applyWindow(a);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onActivityResumed(Activity a) {
+                try {
+                    sLatestActivity = new WeakReference<>(a);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    applyWindow(a);
+                } catch (Throwable ignored) {
+                }
+                if (expired && a != null && !a.isFinishing() && !Boolean.TRUE.equals(expiredShown.get(a))) {
+                    try {
+                        expiredShown.put(a, Boolean.TRUE);
+                        showExpiredDialog(a, expiryDate);
+                        return;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (hasWelcome && sWelcomeShown.compareAndSet(false, true)) {
+                    try {
+                        Toast.makeText(a, welcomeMsg, Toast.LENGTH_LONG).show();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    if (needsLock && !unlocked[0] && !gateShowing[0] && !a.isFinishing()) {
+                        gateShowing[0] = true;
+                        if (biometricLock) {
+                            showBiometricGate(a, lockPinHash, unlocked, gateShowing);
+                        } else {
+                            showPinGate(a, lockPinHash, unlocked, gateShowing);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    gateShowing[0] = false;
+                }
+            }
+
+            @Override
+            public void onActivityStarted(Activity a) {
+                try {
+                    startedCount[0]++;
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onActivityPaused(Activity a) {
+                if (muteNotifs) {
+                    try {
+                        Context appCtx = a.getApplicationContext() != null ? a.getApplicationContext() : a;
+                        muteNotifications(appCtx);
+                    } catch (Throwable ignored) {
                     }
                 }
             }
-            @Override public void onActivityStarted(Activity a) { startedCount[0]++; }
-            @Override public void onActivityPaused(Activity a) {}
-            @Override public void onActivityStopped(Activity a) {
-                startedCount[0] = Math.max(0, startedCount[0] - 1);
-                if (startedCount[0] == 0 && !a.isChangingConfigurations()) {
-                    unlocked[0] = false;
-                    if (clearOnExit) {
-                        performExitCleanup(a.getApplicationContext() != null ? a.getApplicationContext() : a);
+
+            @Override
+            public void onActivityStopped(Activity a) {
+                try {
+                    if (muteNotifs) {
+                        try {
+                            Context appCtx = a.getApplicationContext() != null ? a.getApplicationContext() : a;
+                            muteNotifications(appCtx);
+                        } catch (Throwable ignored) {
+                        }
                     }
-                    if (forceCloseOnExit) {
-                        android.os.Process.killProcess(android.os.Process.myPid());
+                    startedCount[0] = Math.max(0, startedCount[0] - 1);
+                    if (startedCount[0] == 0 && !a.isChangingConfigurations()) {
+                        unlocked[0] = false;
+                        if (clearOnExit) {
+                            try {
+                                performExitCleanup(a.getApplicationContext() != null ? a.getApplicationContext() : a);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (forceCloseOnExit) {
+                            try {
+                                android.os.Process.killProcess(android.os.Process.myPid());
+                            } catch (Throwable ignored) {
+                            }
+                        }
                     }
+                } catch (Throwable ignored) {
                 }
             }
-            @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
-            @Override public void onActivityDestroyed(Activity a) {}
+
+            @Override
+            public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+
+            @Override
+            public void onActivityDestroyed(Activity a) {
+                try {
+                    expiredShown.remove(a);
+                } catch (Throwable ignored) {
+                }
+            }
         });
     }
 
@@ -1134,23 +1866,23 @@ public final class BootstrapProvider extends ContentProvider {
             String detectedPkg = parts[2];
             if (parts.length == 3 || isExcludedTop(parts[3])) return new String[]{detectedPkg, null};
             String relStr = joinFrom(parts, 3);
-            if (relStr.equals("no_backup/" + SEED_MARKER)) return new String[]{detectedPkg, null};
+            if (relStr.equals("no_backup/" + SEED_MARKER) || relStr.equals("no_backup/" + SEED_LOCK_FILE)) return new String[]{detectedPkg, null};
             return new String[]{detectedPkg, relStr};
         }
         if (parts.length >= 4 && "data".equals(p0) && "user".equals(parts[1]) && parts[2].matches("\\d+")) {
             String detectedPkg = parts[3];
             if (parts.length == 4 || isExcludedTop(parts[4])) return new String[]{detectedPkg, null};
             String relStr = joinFrom(parts, 4);
-            if (relStr.equals("no_backup/" + SEED_MARKER)) return new String[]{detectedPkg, null};
+            if (relStr.equals("no_backup/" + SEED_MARKER) || relStr.equals("no_backup/" + SEED_LOCK_FILE)) return new String[]{detectedPkg, null};
             return new String[]{detectedPkg, relStr};
         }
         if (parts.length >= 2 && PKG_NAME_PAT.matcher(p0).matches() && isKnownRootPrefixSeg(parts[1])) {
             if (isExcludedTop(parts[1])) return new String[]{p0, null};
             String relStr = joinFrom(parts, 1);
-            if (relStr.equals("no_backup/" + SEED_MARKER)) return new String[]{p0, null};
+            if (relStr.equals("no_backup/" + SEED_MARKER) || relStr.equals("no_backup/" + SEED_LOCK_FILE)) return new String[]{p0, null};
             return new String[]{p0, relStr};
         }
-        if (isExcludedTop(p0) || cleanPath.equals("no_backup/" + SEED_MARKER)) return new String[]{null, null};
+        if (isExcludedTop(p0) || cleanPath.equals("no_backup/" + SEED_MARKER) || cleanPath.equals("no_backup/" + SEED_LOCK_FILE)) return new String[]{null, null};
         return new String[]{null, cleanPath};
     }
 
@@ -1228,7 +1960,7 @@ public final class BootstrapProvider extends ContentProvider {
                 File[] nbKids = k.listFiles();
                 if (nbKids != null) {
                     for (File nk : nbKids) {
-                        if (SEED_MARKER.equals(nk.getName())) continue;
+                        if (SEED_MARKER.equals(nk.getName()) || SEED_LOCK_FILE.equals(nk.getName())) continue;
                         deleteRecursive(nk, false);
                     }
                 }
@@ -1339,33 +2071,59 @@ public final class BootstrapProvider extends ContentProvider {
     }
 
     private static void unpackSeedIfNeeded(Context ctx, String clonedPkg, String origPkg) {
-        try {
-            File noBackup = ctx.getNoBackupFilesDir();
-            if (noBackup == null) return;
-            File marker = new File(noBackup, SEED_MARKER);
-            if (marker.exists()) return;
-            InputStream assetIn;
+        synchronized (SEED_LOCK) {
             try {
-                assetIn = ctx.getAssets().open(SEED_ASSET);
-            } catch (FileNotFoundException e) {
-                return;
-            }
-            File tmp = new File(ctx.getCacheDir(), "openappcc_seed_tmp.zip");
-            try {
-                try (InputStream in = assetIn; FileOutputStream fos = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[65536];
-                    int r;
-                    while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
-                }
-                extractDataZip(tmp, ctx, clonedPkg, origPkg);
+                File noBackup = ctx.getNoBackupFilesDir();
+                if (noBackup == null) return;
                 if (!noBackup.exists()) noBackup.mkdirs();
-                try (FileOutputStream fos = new FileOutputStream(marker)) {
-                    fos.write('1');
+                File marker = new File(noBackup, SEED_MARKER);
+                if (marker.exists()) return;
+                File lockFile = new File(noBackup, SEED_LOCK_FILE);
+                try (RandomAccessFile raf = new RandomAccessFile(lockFile, "rw");
+                     FileChannel ch = raf.getChannel();
+                     FileLock lock = ch.lock()) {
+                    if (marker.exists()) return;
+                    InputStream assetIn;
+                    try {
+                        assetIn = ctx.getAssets().open(SEED_ASSET);
+                    } catch (FileNotFoundException e) {
+                        return;
+                    }
+                    File tmp = new File(ctx.getCacheDir(),
+                            "openappcc_seed_tmp_" + android.os.Process.myPid() + "_" + System.nanoTime() + ".zip");
+                    try {
+                        try (InputStream in = assetIn; FileOutputStream fos = new FileOutputStream(tmp)) {
+                            byte[] buf = new byte[65536];
+                            int r;
+                            while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
+                        }
+                        extractDataZip(tmp, ctx, clonedPkg, origPkg);
+                        if (!noBackup.exists()) noBackup.mkdirs();
+                        File markerTmp = new File(noBackup,
+                                SEED_MARKER + ".tmp." + android.os.Process.myPid() + "." + System.nanoTime());
+                        try {
+                            try (FileOutputStream fos = new FileOutputStream(markerTmp)) {
+                                fos.write('1');
+                                try {
+                                    fos.getFD().sync();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            if (!markerTmp.renameTo(marker) && !marker.exists()) {
+                                try (FileOutputStream fos = new FileOutputStream(marker)) {
+                                    fos.write('1');
+                                }
+                            }
+                        } finally {
+                            if (markerTmp.exists()) markerTmp.delete();
+                        }
+                    } finally {
+                        tmp.delete();
+                    }
+                } catch (OverlappingFileLockException ignored) {
                 }
-            } finally {
-                tmp.delete();
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
     }
 
@@ -1381,7 +2139,7 @@ public final class BootstrapProvider extends ContentProvider {
             } catch (Throwable ignored) {
             }
             String rel = (mountPrefix == null || mountPrefix.isEmpty()) ? n : (mountPrefix + "/" + n);
-            if (rel.equals("no_backup/" + SEED_MARKER)) continue;
+            if (rel.equals("no_backup/" + SEED_MARKER) || rel.equals("no_backup/" + SEED_LOCK_FILE)) continue;
             if (k.isDirectory()) {
                 addDirToZip(k, rel, zos, seen, buf);
             } else if (k.isFile()) {
@@ -1399,7 +2157,7 @@ public final class BootstrapProvider extends ContentProvider {
             } catch (Throwable ignored) {
             }
             String rel = prefix + "/" + k.getName();
-            if (rel.equals("no_backup/" + SEED_MARKER)) continue;
+            if (rel.equals("no_backup/" + SEED_MARKER) || rel.equals("no_backup/" + SEED_LOCK_FILE)) continue;
             if (k.isDirectory()) {
                 addDirToZip(k, rel, zos, seen, buf);
             } else if (k.isFile()) {
@@ -1461,7 +2219,12 @@ public final class BootstrapProvider extends ContentProvider {
                             zos.write(("package=" + clonedPkg + "\noriginal=" + origPkg + "\n").getBytes(StandardCharsets.UTF_8));
                             zos.closeEntry();
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        android.util.Log.e("openappcc.data", "data export failed", t);
+                        try {
+                            pipe[1].closeWithError(t.getMessage() != null ? t.getMessage() : "export failed");
+                        } catch (Throwable ignored2) {
+                        }
                     }
                 }, "openappcc-export").start();
                 return pipe[0];

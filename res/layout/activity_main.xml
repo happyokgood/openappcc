@@ -35,7 +35,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/app_subtitle"
-                android:textColor="@color/text_muted"
+                android:textColor="@color/app_bar_muted"
                 android:textSize="11sp" />
         </LinearLayout>
 
@@ -47,10 +47,10 @@
             android:background="@drawable/bg_chip_active"
             android:contentDescription="Pick external APK or XAPK"
             android:gravity="center"
-            android:minHeight="36dp"
-            android:paddingStart="12dp"
+            android:minHeight="40dp"
+            android:paddingStart="14dp"
             android:paddingTop="6dp"
-            android:paddingEnd="12dp"
+            android:paddingEnd="14dp"
             android:paddingBottom="6dp"
             android:text="+ APK"
             android:textColor="@android:color/white"
@@ -65,7 +65,7 @@
             android:backgroundTint="@color/top_btn_bg"
             android:contentDescription="Rescan installed apps and clones"
             android:gravity="center"
-            android:minHeight="36dp"
+            android:minHeight="40dp"
             android:paddingStart="12dp"
             android:paddingTop="6dp"
             android:paddingEnd="12dp"
@@ -89,7 +89,11 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:clickable="true"
+            android:contentDescription="@string/tab_installed"
+            android:focusable="true"
             android:gravity="center"
+            android:minHeight="48dp"
             android:orientation="vertical">
 
             <TextView
@@ -97,8 +101,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:paddingTop="10dp"
-                android:paddingBottom="9dp"
+                android:paddingTop="12dp"
+                android:paddingBottom="10dp"
                 android:text="@string/tab_installed"
                 android:textColor="@android:color/white"
                 android:textSize="13sp"
@@ -116,7 +120,11 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:clickable="true"
+            android:contentDescription="@string/tab_clones"
+            android:focusable="true"
             android:gravity="center"
+            android:minHeight="48dp"
             android:orientation="vertical">
 
             <TextView
@@ -124,10 +132,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:paddingTop="10dp"
-                android:paddingBottom="9dp"
+                android:paddingTop="12dp"
+                android:paddingBottom="10dp"
                 android:text="@string/tab_clones"
-                android:textColor="@color/text_muted"
+                android:textColor="@color/app_bar_muted"
                 android:textSize="13sp" />
 
             <View
@@ -142,7 +150,11 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:clickable="true"
+            android:contentDescription="@string/tab_apks"
+            android:focusable="true"
             android:gravity="center"
+            android:minHeight="48dp"
             android:orientation="vertical">
 
             <TextView
@@ -150,10 +162,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:paddingTop="10dp"
-                android:paddingBottom="9dp"
+                android:paddingTop="12dp"
+                android:paddingBottom="10dp"
                 android:text="@string/tab_apks"
-                android:textColor="@color/text_muted"
+                android:textColor="@color/app_bar_muted"
                 android:textSize="13sp" />
 
             <View
@@ -168,7 +180,11 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:clickable="true"
+            android:contentDescription="@string/tab_settings"
+            android:focusable="true"
             android:gravity="center"
+            android:minHeight="48dp"
             android:orientation="vertical">
 
             <TextView
@@ -176,10 +192,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:paddingTop="10dp"
-                android:paddingBottom="9dp"
+                android:paddingTop="12dp"
+                android:paddingBottom="10dp"
                 android:text="@string/tab_settings"
-                android:textColor="@color/text_muted"
+                android:textColor="@color/app_bar_muted"
                 android:textSize="13sp" />
 
             <View
@@ -214,7 +230,7 @@
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="44dp"
                     android:background="@drawable/bg_search"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
@@ -237,7 +253,7 @@
 
                     <TextView
                         android:id="@+id/searchClear"
-                        android:layout_width="38dp"
+                        android:layout_width="42dp"
                         android:layout_height="match_parent"
                         android:contentDescription="Clear search"
                         android:gravity="center"
@@ -247,49 +263,96 @@
                         android:visibility="gone" />
                 </LinearLayout>
 
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="8dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/chipUser"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_chip_active"
+                            android:gravity="center"
+                            android:minHeight="36dp"
+                            android:paddingStart="12dp"
+                            android:paddingTop="6dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="6dp"
+                            android:text="User Apps"
+                            android:textColor="@android:color/white"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/chipAll"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_chip_idle"
+                            android:gravity="center"
+                            android:minHeight="36dp"
+                            android:paddingStart="12dp"
+                            android:paddingTop="6dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="6dp"
+                            android:text="All Apps"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/chipSortApps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_chip_idle"
+                            android:contentDescription="Cycle app sort order"
+                            android:gravity="center"
+                            android:minHeight="36dp"
+                            android:paddingStart="12dp"
+                            android:paddingTop="6dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="6dp"
+                            android:text="Sort: A&#8211;Z"
+                            android:textColor="@color/accent_dark"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingTop="8dp">
+                    android:paddingTop="6dp">
 
                     <TextView
-                        android:id="@+id/chipUser"
-                        android:layout_width="wrap_content"
+                        android:id="@+id/summary"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_chip_active"
-                        android:paddingStart="12dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="12dp"
-                        android:paddingBottom="5dp"
-                        android:text="User Apps"
-                        android:textColor="@android:color/white"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="@string/summary_loading"
+                        android:textColor="@color/text_secondary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/chipAll"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="8dp"
-                        android:background="@drawable/bg_chip_idle"
-                        android:paddingStart="12dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="12dp"
-                        android:paddingBottom="5dp"
-                        android:text="All Apps"
-                        android:textColor="@color/text_primary"
-                        android:textSize="12sp" />
-
                     <EditText
                         android:id="@+id/numbers"
-                        android:layout_width="0dp"
-                        android:layout_height="34dp"
-                        android:layout_weight="1"
+                        android:layout_width="168dp"
+                        android:layout_height="36dp"
                         android:background="@drawable/bg_search"
-                        android:hint="@string/numbers_hint"
+                        android:hint="Clone # (2, 1-3)"
                         android:inputType="text"
                         android:maxLines="1"
                         android:paddingStart="12dp"
@@ -298,16 +361,6 @@
                         android:textColorHint="@color/text_muted"
                         android:textSize="12sp" />
                 </LinearLayout>
-
-                <TextView
-                    android:id="@+id/summary"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:paddingTop="6dp"
-                    android:text="@string/summary_loading"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
             </LinearLayout>
 
             <FrameLayout
@@ -375,7 +428,7 @@
                         android:id="@+id/cloneSelected"
                         style="?android:attr/borderlessButtonStyle"
                         android:layout_width="0dp"
-                        android:layout_height="44dp"
+                        android:layout_height="46dp"
                         android:layout_marginEnd="8dp"
                         android:layout_weight="2"
                         android:background="@drawable/bg_btn_primary"
@@ -389,7 +442,7 @@
                         android:id="@+id/pickApk"
                         style="?android:attr/borderlessButtonStyle"
                         android:layout_width="0dp"
-                        android:layout_height="44dp"
+                        android:layout_height="46dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_btn_secondary"
                         android:text="@string/pick_apk"
@@ -424,7 +477,7 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="40dp"
+                android:layout_height="42dp"
                 android:layout_marginStart="12dp"
                 android:layout_marginEnd="12dp"
                 android:layout_marginBottom="6dp"
@@ -438,7 +491,7 @@
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@android:color/transparent"
-                    android:hint="Search clones..."
+                    android:hint="Search clones or notes..."
                     android:imeOptions="actionSearch"
                     android:inputType="text"
                     android:maxLines="1"
@@ -450,7 +503,7 @@
 
                 <TextView
                     android:id="@+id/clonesSearchClear"
-                    android:layout_width="38dp"
+                    android:layout_width="42dp"
                     android:layout_height="match_parent"
                     android:contentDescription="Clear clones search"
                     android:gravity="center"
@@ -460,56 +513,140 @@
                     android:visibility="gone" />
             </LinearLayout>
 
-            <LinearLayout
+            <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="6dp">
+
+                    <TextView
+                        android:id="@+id/chipClonesOpen"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_chip_active"
+                        android:gravity="center"
+                        android:minHeight="36dp"
+                        android:paddingStart="12dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="6dp"
+                        android:text="openappcc"
+                        android:textColor="@android:color/white"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/chipClonesUpgradable"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:minHeight="36dp"
+                        android:paddingStart="12dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="6dp"
+                        android:text="Upgradable"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/chipClonesOther"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:minHeight="36dp"
+                        android:paddingStart="12dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="6dp"
+                        android:text="Other Tools"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/chipClonesAll"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:minHeight="36dp"
+                        android:paddingStart="12dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="6dp"
+                        android:text="All"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </HorizontalScrollView>
+
+            <!-- Upgrade All Action Bar (visible when upgradable openappcc clones exist) -->
+            <LinearLayout
+                android:id="@+id/upgradeAllBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_upgrade_banner"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="6dp">
+                android:paddingTop="8dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="8dp"
+                android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/chipClonesOpen"
-                    android:layout_width="wrap_content"
+                <LinearLayout
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:background="@drawable/bg_chip_active"
-                    android:paddingStart="12dp"
-                    android:paddingTop="5dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="5dp"
-                    android:text="openappcc"
+                    android:layout_marginEnd="10dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/upgradeAllTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Updates available"
+                        android:textColor="@color/accent_dark"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Fast batch rebuild using each clone's saved profile"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="10sp" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/clonesUpgradeAll"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_btn_primary"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:text="Upgrade All"
+                    android:textAllCaps="false"
                     android:textColor="@android:color/white"
                     android:textSize="12sp"
                     android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/chipClonesOther"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:background="@drawable/bg_chip_idle"
-                    android:paddingStart="12dp"
-                    android:paddingTop="5dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="5dp"
-                    android:text="Other Tools"
-                    android:textColor="@color/text_primary"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/chipClonesAll"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_chip_idle"
-                    android:paddingStart="12dp"
-                    android:paddingTop="5dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="5dp"
-                    android:text="All"
-                    android:textColor="@color/text_primary"
-                    android:textSize="12sp" />
             </LinearLayout>
 
             <FrameLayout
@@ -552,7 +689,7 @@
                     android:id="@+id/clonesExportOther"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="0dp"
-                    android:layout_height="44dp"
+                    android:layout_height="46dp"
                     android:layout_marginEnd="8dp"
                     android:layout_weight="1.4"
                     android:background="@drawable/bg_btn_primary"
@@ -566,7 +703,7 @@
                     android:id="@+id/clonesRefresh"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="0dp"
-                    android:layout_height="44dp"
+                    android:layout_height="46dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_btn_secondary"
                     android:text="Refresh Clones"
@@ -600,7 +737,7 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="40dp"
+                android:layout_height="42dp"
                 android:layout_marginStart="12dp"
                 android:layout_marginEnd="12dp"
                 android:layout_marginBottom="6dp"
@@ -626,7 +763,7 @@
 
                 <TextView
                     android:id="@+id/apksSearchClear"
-                    android:layout_width="38dp"
+                    android:layout_width="42dp"
                     android:layout_height="match_parent"
                     android:contentDescription="Clear APKs search"
                     android:gravity="center"
@@ -676,7 +813,7 @@
                     android:id="@+id/apksDeleteAll"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="0dp"
-                    android:layout_height="44dp"
+                    android:layout_height="46dp"
                     android:layout_marginEnd="8dp"
                     android:layout_weight="1.2"
                     android:background="@drawable/bg_btn_danger"
@@ -690,7 +827,7 @@
                     android:id="@+id/apksRefresh"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="0dp"
-                    android:layout_height="44dp"
+                    android:layout_height="46dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_btn_secondary"
                     android:text="Refresh"
@@ -701,7 +838,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Page 4: Settings -->
+        <!-- Page 4: Settings (5 Clear Blocks) -->
         <ScrollView
             android:id="@+id/pageSettings"
             android:layout_width="match_parent"
@@ -714,370 +851,581 @@
                 android:orientation="vertical"
                 android:padding="12dp">
 
-                <!-- About Card -->
+                <!-- Block 1: Appearance & Theme -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="10dp"
+                    android:layout_marginBottom="12dp"
                     android:background="@drawable/bg_card"
                     android:orientation="vertical"
-                    android:padding="14dp">
+                    android:padding="10dp">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Engine &amp; Signing"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
+                        android:background="@drawable/bg_block_header"
+                        android:orientation="vertical"
+                        android:paddingStart="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Appearance &amp; Theme"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="2dp"
+                            android:text="App theme, default badge size &amp; 12-color palette preview"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingStart="4dp"
+                        android:paddingTop="8dp"
+                        android:paddingEnd="4dp"
+                        android:paddingBottom="4dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:minHeight="44dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Theme Mode (API 31+)"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp" />
+
+                            <Spinner
+                                android:id="@+id/defThemeMode"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:minHeight="40dp" />
+                        </LinearLayout>
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="4dp"
+                            android:layout_marginBottom="4dp"
+                            android:background="@color/border" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:minHeight="48dp"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:id="@+id/defBadgePreview"
+                                android:layout_width="40dp"
+                                android:layout_height="40dp"
+                                android:layout_marginEnd="10dp"
+                                android:contentDescription="Sample badge icon preview" />
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Default Badge Size"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp" />
+
+                            <Spinner
+                                android:id="@+id/defBadgeSize"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:minHeight="40dp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="6dp"
+                            android:text="BADGE PALETTE (#1 &#8211; #12)"
+                            android:textColor="@color/sub_label_fg"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/paletteRow1"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center"
+                            android:orientation="horizontal"
+                            android:paddingBottom="6dp" />
+
+                        <LinearLayout
+                            android:id="@+id/paletteRow2"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center"
+                            android:orientation="horizontal" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Block 2: Default Cloning Profile -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="10dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_block_header"
+                        android:orientation="vertical"
+                        android:paddingStart="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Default Cloning Profile"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="2dp"
+                            android:text="Baseline switches applied to new apps and batch clones"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingStart="4dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="4dp"
+                        android:paddingBottom="2dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="2dp"
+                            android:text="ICON &amp; NAMING"
+                            android:textColor="@color/sub_label_fg"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Switch
+                            android:id="@+id/defTintIcon"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:minHeight="44dp"
+                            android:text="Colored Icon Mask (Tint)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defBadgeIcon"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:minHeight="44dp"
+                            android:text="App Number Badge (#1, #2...)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defMultiColor"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:minHeight="44dp"
+                            android:text="Multi-Color Badge &amp; Mask Palette"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="4dp"
+                            android:layout_marginBottom="4dp"
+                            android:background="@color/border" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="2dp"
+                            android:text="PACKAGING &amp; ENGINE"
+                            android:textColor="@color/sub_label_fg"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Switch
+                            android:id="@+id/defSameLength"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:minHeight="44dp"
+                            android:text="Same-Length Package ID (DEX-safe)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defPatchDex"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:minHeight="44dp"
+                            android:text="In-Place DEX String Rebase"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defRenameClasses"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:minHeight="44dp"
+                            android:text="Deep Class Rename (DEX Descriptors)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defSpoofSig"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:minHeight="44dp"
+                            android:text="Spoof Original Signature (Hook)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defKeepDeviceAbi"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:minHeight="44dp"
+                            android:text="Keep Device ABI Only (Smaller APK)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defCompressNative"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:minHeight="44dp"
+                            android:text="Compress Native Libs (Smaller APK)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="4dp"
+                            android:layout_marginBottom="4dp"
+                            android:background="@color/border" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="2dp"
+                            android:text="PRIVACY &amp; LIFECYCLE"
+                            android:textColor="@color/sub_label_fg"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Switch
+                            android:id="@+id/defSpoofAndroidId"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:minHeight="44dp"
+                            android:text="Randomize Android ID (Hook)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defStandalone"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:minHeight="44dp"
+                            android:text="Standalone Mode (Neutralize Firebase/GMS Init)"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defNoAutostart"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:minHeight="44dp"
+                            android:text="Disable Boot Autostart Receivers"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/defNoCrash"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:minHeight="44dp"
+                            android:text="Disable Third-Party Crash Reporters"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Block 3: Install & Cache Hygiene -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="10dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_block_header"
+                        android:orientation="vertical"
+                        android:paddingStart="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Install &amp; Cache Hygiene"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="2dp"
+                            android:text="Manage staged APKs, disk usage &amp; external APK cloning"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingStart="4dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="4dp"
+                        android:paddingBottom="4dp">
+
+                        <Switch
+                            android:id="@+id/defAutoDeleteApk"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:minHeight="44dp"
+                            android:text="Auto-Delete Staged APK After Install"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp" />
+
+                        <Button
+                            android:id="@+id/settingsPickApk"
+                            style="?android:attr/borderlessButtonStyle"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_primary"
+                            android:text="Clone External APK / XAPK File"
+                            android:textAllCaps="false"
+                            android:textColor="@android:color/white"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/settingsClearCache"
+                            style="?android:attr/borderlessButtonStyle"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_secondary"
+                            android:text="Clear Staged Clone Cache"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Block 4: Backup & Restore Settings -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="10dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_block_header"
+                        android:orientation="vertical"
+                        android:paddingStart="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Backup &amp; Restore Settings"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="2dp"
+                            android:text="Export/import JSON preferences or reset global defaults"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingStart="4dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="4dp"
+                        android:paddingBottom="4dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/settingsExportPrefs"
+                                style="?android:attr/borderlessButtonStyle"
+                                android:layout_width="0dp"
+                                android:layout_height="44dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_secondary"
+                                android:text="Export JSON"
+                                android:textAllCaps="false"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/settingsImportPrefs"
+                                style="?android:attr/borderlessButtonStyle"
+                                android:layout_width="0dp"
+                                android:layout_height="44dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_secondary"
+                                android:text="Import JSON"
+                                android:textAllCaps="false"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <Button
+                            android:id="@+id/settingsResetDefaults"
+                            style="?android:attr/borderlessButtonStyle"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_danger"
+                            android:text="Reset Global Defaults (Keep Per-App Profiles)"
+                            android:textAllCaps="false"
+                            android:textColor="@color/danger_fg"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Block 5: Engine & Compatibility Info -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="10dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_block_header"
+                        android:orientation="vertical"
+                        android:paddingStart="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Engine &amp; Compatibility Info"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="2dp"
+                            android:text="Build version, signing engine &amp; quick usage tips"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
 
                     <TextView
                         android:id="@+id/settingsAbout"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="6dp"
+                        android:lineSpacingMultiplier="1.25"
+                        android:paddingStart="6dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="6dp"
+                        android:paddingBottom="6dp"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>
-
-                <!-- 12-Color Palette Card -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="10dp"
-                    android:background="@drawable/bg_card"
-                    android:orientation="vertical"
-                    android:padding="14dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Clone Badge Palette (#1 - #12)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="2dp"
-                        android:paddingBottom="10dp"
-                        android:text="Each clone index receives a distinct icon tint and numbered badge."
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
-
-                    <LinearLayout
-                        android:id="@+id/paletteRow1"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center"
-                        android:orientation="horizontal"
-                        android:paddingBottom="6dp" />
-
-                    <LinearLayout
-                        android:id="@+id/paletteRow2"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center"
-                        android:orientation="horizontal" />
-                </LinearLayout>
-
-                <!-- Default Switches Card -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="10dp"
-                    android:background="@drawable/bg_card"
-                    android:orientation="vertical"
-                    android:padding="14dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:paddingBottom="8dp"
-                        android:text="Default Batch Clone Options"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
-                    <Switch
-                        android:id="@+id/defSameLength"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Same-Length Package ID (DEX-safe)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defTintIcon"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Colored Icon Mask (Tint)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defBadgeIcon"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="App Number Badge (#1, #2...)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp">
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="Appearance (API 31+)"
-                            android:textColor="@color/text_primary"
-                            android:textSize="13sp" />
-
-                        <Spinner
-                            android:id="@+id/defThemeMode"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp">
-
-                        <ImageView
-                            android:id="@+id/defBadgePreview"
-                            android:layout_width="38dp"
-                            android:layout_height="38dp"
-                            android:layout_marginEnd="10dp"
-                            android:contentDescription="Sample badge icon preview" />
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="Icon Badge Size"
-                            android:textColor="@color/text_primary"
-                            android:textSize="13sp" />
-
-                        <Spinner
-                            android:id="@+id/defBadgeSize"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
-                    </LinearLayout>
-
-                    <Switch
-                        android:id="@+id/defMultiColor"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Multi-Color Badge &amp; Mask Palette"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defPatchDex"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="In-Place DEX String Rebase"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defRenameClasses"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="false"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Deep Class Rename (DEX Descriptors)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defSpoofSig"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Spoof Original Signature (Hook)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defSpoofAndroidId"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="false"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Randomize Android ID (Hook)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defKeepDeviceAbi"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="false"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Keep Device ABI Only (Smaller APK)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defCompressNative"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="false"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Compress Native Libs (Smaller APK)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defStandalone"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="false"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Standalone Mode (Neutralize Firebase/GMS Init)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defNoAutostart"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="false"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Disable Boot Autostart Receivers"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defNoCrash"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="false"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Disable Third-Party Crash Reporters"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Switch
-                        android:id="@+id/defAutoDeleteApk"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="false"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp"
-                        android:text="Auto-Delete Staged APK After Install"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <Button
-                        android:id="@+id/settingsResetDefaults"
-                        style="?android:attr/borderlessButtonStyle"
-                        android:layout_width="match_parent"
-                        android:layout_height="38dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_btn_secondary"
-                        android:text="Reset Defaults"
-                        android:textAllCaps="false"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <!-- Utility Actions -->
-                <Button
-                    android:id="@+id/settingsPickApk"
-                    style="?android:attr/borderlessButtonStyle"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:layout_marginBottom="8dp"
-                    android:background="@drawable/bg_btn_primary"
-                    android:text="Clone External APK File"
-                    android:textAllCaps="false"
-                    android:textColor="@android:color/white"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="8dp"
-                    android:orientation="horizontal">
-
-                    <Button
-                        android:id="@+id/settingsExportPrefs"
-                        style="?android:attr/borderlessButtonStyle"
-                        android:layout_width="0dp"
-                        android:layout_height="42dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_btn_secondary"
-                        android:text="Export Settings"
-                        android:textAllCaps="false"
-                        android:textColor="@color/text_primary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <Button
-                        android:id="@+id/settingsImportPrefs"
-                        style="?android:attr/borderlessButtonStyle"
-                        android:layout_width="0dp"
-                        android:layout_height="42dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_btn_secondary"
-                        android:text="Import Settings"
-                        android:textAllCaps="false"
-                        android:textColor="@color/text_primary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <Button
-                    android:id="@+id/settingsClearCache"
-                    style="?android:attr/borderlessButtonStyle"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:background="@drawable/bg_btn_secondary"
-                    android:text="Clear Staged Clone Cache"
-                    android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
             </LinearLayout>
         </ScrollView>
     </FrameLayout>

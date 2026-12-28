@@ -169,23 +169,47 @@ public final class Doctor {
             Axml.Node app = ax.element("application");
             Axml.Attr splitReqAttr = app != null ? Axml.attr(app, "isSplitRequired") : null;
             boolean splitReq = splitReqAttr != null && (splitReqAttr.data == -1 || splitReqAttr.data == 1);
+            Axml.Attr nscAttr = app != null ? Axml.attr(app, "networkSecurityConfig") : null;
+            boolean hasCustomNsc = nscAttr != null && (nscAttr.data != 0 || (nscAttr.raw != null && !nscAttr.raw.isEmpty()));
 
             int providers = 0, perms = 0;
             String cloneNum = null, cloneOrig = null;
+            boolean hasGms = false;
+            Set<String> extraProcesses = new LinkedHashSet<>();
             List<String> stack = new ArrayList<>();
             for (Axml.Node n : ax.nodes) {
                 if (n.kind == Axml.START) {
                     String parent = stack.isEmpty() ? null : stack.get(stack.size() - 1);
                     stack.add(n.name);
-                    if ("provider".equals(n.name) && "application".equals(parent)) providers++;
-                    else if ("permission".equals(n.name) && "manifest".equals(parent)) perms++;
-                    else if ("meta-data".equals(n.name) && "application".equals(parent)) {
-                        Axml.Attr k = Axml.attr(n, "name");
-                        Axml.Attr v = Axml.attr(n, "value");
-                        if (k != null && v != null) {
-                            if ("io.openappcc.CLONE".equals(k.raw)) cloneNum = String.valueOf(v.data);
-                            else if ("io.openappcc.ORIGINAL".equals(k.raw)) cloneOrig = v.raw;
+                    if ("application".equals(parent)) {
+                        if ("provider".equals(n.name)) providers++;
+                        if ("activity".equals(n.name) || "activity-alias".equals(n.name)
+                                || "service".equals(n.name) || "receiver".equals(n.name) || "provider".equals(n.name)) {
+                            Axml.Attr proc = Axml.attr(n, "process");
+                            if (proc != null && proc.raw != null && !proc.raw.isEmpty() && !proc.raw.equals(pkg)) {
+                                extraProcesses.add(proc.raw);
+                            }
                         }
+                        if ("meta-data".equals(n.name)) {
+                            Axml.Attr k = Axml.attr(n, "name");
+                            Axml.Attr v = Axml.attr(n, "value");
+                            if (k != null && k.raw != null && (k.raw.startsWith("com.google.android.gms.")
+                                    || k.raw.startsWith("com.google.firebase."))) {
+                                hasGms = true;
+                            }
+                            if (k != null && v != null) {
+                                if ("io.openappcc.CLONE".equals(k.raw)) cloneNum = String.valueOf(v.data);
+                                else if ("io.openappcc.ORIGINAL".equals(k.raw)) cloneOrig = v.raw;
+                            }
+                        } else if ("uses-library".equals(n.name) || "provider".equals(n.name) || "service".equals(n.name)) {
+                            Axml.Attr k = Axml.attr(n, "name");
+                            if (k != null && k.raw != null && (k.raw.startsWith("com.google.android.gms.")
+                                    || k.raw.startsWith("com.google.firebase."))) {
+                                hasGms = true;
+                            }
+                        }
+                    } else if ("permission".equals(n.name) && "manifest".equals(parent)) {
+                        perms++;
                     }
                 } else if (n.kind == Axml.END && !stack.isEmpty()) {
                     stack.remove(stack.size() - 1);
@@ -220,6 +244,10 @@ public final class Doctor {
                     if (dex.length > 1_000_000 && dex[0] == 'd' && dex[1] == 'e' && dex[2] == 'x') {
                         int classCount = Dex.u32(dex, 96);
                         if (classCount < 100) stubDex = true;
+                    }
+                    if (!hasGms && (containsAscii(dex, "Lcom/google/android/gms/")
+                            || containsAscii(dex, "Lcom/google/firebase/"))) {
+                        hasGms = true;
                     }
                     for (String[] pm : PACKER_MARKERS) {
                         for (int idx = 1; idx < pm.length; idx++) {
@@ -303,6 +331,26 @@ public final class Doctor {
             }
             if (!packers.isEmpty() || stubDex) {
                 findings.add("[WARN] Protected/packed app may self-abort on repackaged signature");
+            }
+            if (hasGms) {
+                findings.add("[TIP] GMS/Firebase detected - suggest Standalone mode if sign-in or push conflicts occur");
+            }
+            if (!extraProcesses.isEmpty()) {
+                findings.add("[TIP] Multi-process components (" + extraProcesses.size() + " process(es)) - consider Single-Process mode if IPC conflicts occur");
+            }
+            if (hasCustomNsc) {
+                findings.add("[TIP] Custom networkSecurityConfig detected - F-15 NSC override replaces it when cert/cleartext patching is enabled");
+            }
+            int splitTotal = (splitDirs != null ? splitDirs.length : 0) + 1;
+            if ((splitDirs != null && splitDirs.length > 0) || splitReq) {
+                if (abis.size() > 1) {
+                    findings.add("[TIP] Split set (" + splitTotal + " APK(s)) with " + abis.size() + " ABIs ("
+                            + String.join(", ", abis) + ") - enable device-ABI filtering to drop unused native splits");
+                } else {
+                    findings.add("[TIP] Split APK set (" + splitTotal + " APK(s)) - clone with all required splits together");
+                }
+            } else if (abis.size() > 1) {
+                findings.add("[TIP] Multi-ABI APK (" + String.join(", ", abis) + ") - device-ABI filtering can reduce clone size");
             }
 
             sb.append('\n');

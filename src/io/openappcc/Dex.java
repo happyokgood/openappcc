@@ -20,6 +20,7 @@ public final class Dex {
         public byte[] bytes;
         public int replaced;
         public int skipped;
+        public String warning;
         public final List<String> changes = new ArrayList<>();
     }
 
@@ -35,9 +36,41 @@ public final class Dex {
         b[p + 3] = (byte) (v >>> 24);
     }
 
+    private static boolean validTable(long count, long off, int entrySize, long fileSize) {
+        if (count == 0) return true;
+        return off >= 0x70 && off + count * (long) entrySize <= fileSize;
+    }
+
+    static boolean isValidDexHeader(byte[] b) {
+        if (b == null || b.length < 0x70) return false;
+        if (b[0] != 'd' || b[1] != 'e' || b[2] != 'x' || b[3] != '\n' || b[7] != 0) return false;
+        for (int i = 4; i <= 6; i++) {
+            if (b[i] < '0' || b[i] > '9') return false;
+        }
+        long fileSize = u32(b, 0x20) & 0xffffffffL;
+        long headerSize = u32(b, 0x24) & 0xffffffffL;
+        int endianTag = u32(b, 0x28);
+        if (fileSize < 0x70 || fileSize > b.length) return false;
+        if (headerSize < 0x70 || headerSize > fileSize) return false;
+        if (endianTag != 0x12345678) return false;
+        return validTable(u32(b, 0x38) & 0xffffffffL, u32(b, 0x3c) & 0xffffffffL, 4, fileSize)
+                && validTable(u32(b, 0x40) & 0xffffffffL, u32(b, 0x44) & 0xffffffffL, 4, fileSize)
+                && validTable(u32(b, 0x48) & 0xffffffffL, u32(b, 0x4c) & 0xffffffffL, 12, fileSize)
+                && validTable(u32(b, 0x50) & 0xffffffffL, u32(b, 0x54) & 0xffffffffL, 8, fileSize)
+                && validTable(u32(b, 0x58) & 0xffffffffL, u32(b, 0x5c) & 0xffffffffL, 8, fileSize)
+                && validTable(u32(b, 0x60) & 0xffffffffL, u32(b, 0x64) & 0xffffffffL, 32, fileSize);
+    }
+
     static int ulebEnd(byte[] b, int at) {
-        while ((b[at] & 0x80) != 0) at++;
-        return at + 1;
+        if (at < 0 || at >= b.length) return -1;
+        int count = 0;
+        while (at < b.length && count < 5) {
+            boolean cont = (b[at] & 0x80) != 0;
+            at++;
+            count++;
+            if (!cont) return at;
+        }
+        return -1;
     }
 
     static byte[] mutf8(String s) {
@@ -59,6 +92,7 @@ public final class Dex {
 
     static String readString(byte[] b, int at) {
         int p = ulebEnd(b, at);
+        if (p < 0 || p >= b.length) return "";
         int end = p;
         while (end < b.length && b[end] != 0) end++;
         StringBuilder sb = new StringBuilder(end - p);
@@ -130,8 +164,12 @@ public final class Dex {
         if (offA == offB) return 0;
         if (offA <= 0 || offA >= b.length) return offB <= 0 || offB >= b.length ? 0 : -1;
         if (offB <= 0 || offB >= b.length) return 1;
-        int[] sa = {ulebEnd(b, offA), -1};
-        int[] sb = {ulebEnd(b, offB), -1};
+        int pa = ulebEnd(b, offA);
+        int pb = ulebEnd(b, offB);
+        if (pa < 0 || pa >= b.length) return (pb < 0 || pb >= b.length) ? 0 : -1;
+        if (pb < 0 || pb >= b.length) return 1;
+        int[] sa = {pa, -1};
+        int[] sb = {pb, -1};
         while (true) {
             int ua = readNextUtf16Unit(b, sa);
             int ub = readNextUtf16Unit(b, sb);
@@ -141,8 +179,7 @@ public final class Dex {
     }
 
     public static boolean isBootstrapHookDex(byte[] src) {
-        if (src == null || src.length < 0x70 || src.length >= 262144) return false;
-        if (src[0] != 'd' || src[1] != 'e' || src[2] != 'x') return false;
+        if (!isValidDexHeader(src) || src.length >= 262144) return false;
         int classCount = u32(src, 0x60);
         if (classCount < 1 || classCount > 16) return false;
         Set<String> classes = new HashSet<>();
@@ -178,7 +215,9 @@ public final class Dex {
         int idx = s.indexOf(marker);
         if (idx >= 0) {
             int after = idx + marker.length();
-            if (after == s.length() || s.charAt(after) == '.' || s.charAt(after) == '/' || s.charAt(after) == ':') {
+            if (after == s.length()) return s.substring(0, idx + 3) + newPkg;
+            char ch = s.charAt(after);
+            if (ch == '.' || ch == '/' || ch == ':' || ch == '?' || ch == '#') {
                 return s.substring(0, idx + 3) + newPkg + s.substring(after);
             }
         }
@@ -192,7 +231,10 @@ public final class Dex {
     }
 
     static byte[] reseal(byte[] b) {
-        int fileSize = u32(b, 0x20);
+        if (b == null || b.length < 0x70) return b;
+        long fileSizeL = u32(b, 0x20) & 0xffffffffL;
+        if (fileSizeL < 32L || fileSizeL > b.length) return b;
+        int fileSize = (int) fileSizeL;
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-1");
             md.update(b, 32, fileSize - 32);
@@ -206,18 +248,19 @@ public final class Dex {
     }
 
     public static void collectTypeClasses(byte[] src, Set<String> outClasses) {
-        if (src == null || src.length < 0x70 || src[0] != 'd' || src[1] != 'e' || src[2] != 'x') return;
+        if (outClasses == null || !isValidDexHeader(src)) return;
+        int fileSize = u32(src, 0x20);
         int count = u32(src, 0x38);
         int idsOff = u32(src, 0x3c);
         int typeCount = u32(src, 0x40);
         int typeOff = u32(src, 0x44);
         for (int t = 0; t < typeCount; t++) {
             int tp = typeOff + t * 4;
-            if (tp + 4 > src.length) break;
+            if (tp + 4 > fileSize) break;
             int sIdx = u32(src, tp);
             if (sIdx < 0 || sIdx >= count) continue;
             int at = u32(src, idsOff + sIdx * 4);
-            if (at <= 0 || at >= src.length) continue;
+            if (at < 0x70 || at >= fileSize) continue;
             String desc = readString(src, at);
             if (desc.length() > 2 && desc.charAt(0) == 'L' && desc.charAt(desc.length() - 1) == ';') {
                 String cls = desc.substring(1, desc.length() - 1).replace('/', '.');
@@ -245,9 +288,15 @@ public final class Dex {
                                Set<String> queriedPackages) {
         Result r = new Result();
         r.bytes = src;
-        if (src.length < 0x70 || src[0] != 'd' || src[1] != 'e' || src[2] != 'x') return r;
+        if (src == null || oldPkg == null || oldPkg.isEmpty() || newPkg == null || newPkg.isEmpty()) return r;
+        if (!isValidDexHeader(src)) {
+            r.skipped++;
+            r.warning = "Skipped malformed/non-standard DEX header";
+            return r;
+        }
 
         byte[] out = src.clone();
+        int fileSize = u32(out, 0x20);
         int count = u32(out, 0x38);
         int idsOff = u32(out, 0x3c);
         boolean changed = false;
@@ -268,15 +317,27 @@ public final class Dex {
 
         String[] strings = new String[count];
         Set<String> allStrings = new HashSet<>((int) (count / 0.75f) + 1);
+        int prevOff = -1;
         for (int i = 0; i < count; i++) {
             int at = u32(out, idsOff + i * 4);
-            strings[i] = (at > 0 && at < out.length) ? readString(out, at) : "";
+            if (at < 0x70 || at >= fileSize || ulebEnd(out, at) < 0) {
+                r.skipped++;
+                r.warning = "Skipped DEX with invalid string table offset at index " + i;
+                return r;
+            }
+            if (prevOff >= 0 && compareMutf8At(out, prevOff, at) > 0) {
+                r.skipped++;
+                r.warning = "Skipped DEX with unsorted string_ids table at index " + i;
+                return r;
+            }
+            prevOff = at;
+            strings[i] = readString(out, at);
             allStrings.add(strings[i]);
         }
 
         for (int i = 0; i < count; i++) {
             int at = u32(out, idsOff + i * 4);
-            if (at <= 0 || at >= out.length) continue;
+            if (at < 0x70 || at >= fileSize) continue;
             String s = strings[i];
             if (s.isEmpty() || isQueriedPackage(s, queriedPackages)
                     || (!doDesc && !s.contains("://") && (isCodeShape(s) || isProtectedClass(s, skipClasses, authorityNames)))) {
@@ -284,10 +345,12 @@ public final class Dex {
             }
 
             String next = null;
-            for (String[] f : forced) {
-                if (f[0].equals(s)) {
-                    next = f[1];
-                    break;
+            if (forced != null) {
+                for (String[] f : forced) {
+                    if (f != null && f.length >= 2 && f[0].equals(s)) {
+                        next = f[1];
+                        break;
+                    }
                 }
             }
             if (next == null) {
@@ -309,23 +372,34 @@ public final class Dex {
 
             byte[] from = mutf8(s);
             byte[] to = mutf8(next);
-            if (s.length() != next.length() || from.length != to.length || allStrings.contains(next)) {
+            int dataStart = ulebEnd(out, at);
+            if (dataStart < 0 || dataStart + to.length >= fileSize || out[dataStart + to.length] != 0
+                    || s.length() != next.length() || from.length != to.length || allStrings.contains(next)) {
                 r.skipped++;
                 continue;
             }
             allStrings.remove(s);
             allStrings.add(next);
             strings[i] = next;
-            System.arraycopy(to, 0, out, ulebEnd(out, at), to.length);
+            System.arraycopy(to, 0, out, dataStart, to.length);
             r.replaced++;
             changed = true;
             if (r.changes.size() < 20) r.changes.add(s + " -> " + next);
         }
 
         if (changed) {
-            if (!resortAndRemapStrings(out, count, idsOff, strings)) {
+            boolean remapped;
+            try {
+                remapped = resortAndRemapStrings(out, count, idsOff, strings);
+            } catch (IndexOutOfBoundsException | IllegalArgumentException ex) {
+                remapped = false;
+                r.warning = "Skipped DEX remap error: " + ex.getMessage();
+            }
+            if (!remapped) {
                 r.bytes = src;
                 r.replaced = 0;
+                r.skipped++;
+                if (r.warning == null) r.warning = "Skipped DEX due to unsafe string remap";
                 r.changes.clear();
                 return r;
             }
@@ -400,6 +474,9 @@ public final class Dex {
     private static int readUleb(byte[] b, int[] pos) {
         int p = pos[0], v = 0, s = 0;
         while (true) {
+            if (p < 0 || p >= b.length || s >= 35) {
+                throw new IllegalArgumentException("malformed uleb128");
+            }
             int c = b[p++] & 0xff;
             v |= (c & 0x7f) << s;
             if ((c & 0x80) == 0) {
@@ -411,8 +488,15 @@ public final class Dex {
     }
 
     private static void skipSleb(byte[] b, int[] pos) {
-        int p = pos[0];
-        while ((b[p++] & 0x80) != 0) {}
+        int p = pos[0], count = 0;
+        while (true) {
+            if (p < 0 || p >= b.length || count >= 5) {
+                throw new IllegalArgumentException("malformed sleb128");
+            }
+            boolean cont = (b[p++] & 0x80) != 0;
+            count++;
+            if (!cont) break;
+        }
         pos[0] = p;
     }
 
@@ -445,6 +529,11 @@ public final class Dex {
         Integer[] order = new Integer[count];
         for (int i = 0; i < count; i++) order[i] = i;
         Arrays.sort(order, (a, b) -> compareMutf8At(out, oldOffs[a], oldOffs[b]));
+        for (int i = 1; i < count; i++) {
+            if (compareMutf8At(out, oldOffs[order[i - 1]], oldOffs[order[i]]) >= 0) {
+                return false;
+            }
+        }
         boolean identity = true;
         for (int i = 0; i < count; i++) {
             if (order[i] != i) {

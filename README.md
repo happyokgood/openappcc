@@ -4,29 +4,39 @@ An open-source, on-device Android APK cloner built with raw Android SDK tools (z
 
 ## What This Project Does
 
-`openappcc` (`io.openappcc`) lets you create independent, side-by-side copies of installed Android apps or external `.apk` files directly on an Android device (API 29+).
+`openappcc` (`io.openappcc`) lets you create independent, side-by-side copies of installed Android apps or external `.apk`/`.xapk` files directly on an Android device (API 29+).
 
 When cloning an APK, the on-device engine (`Cloner.java`) performs:
 
-- **Manifest AST rewriting (`Axml.java`)**: Renames the package ID (same-length DEX-safe mutation, `.cloneN` suffix, or custom package ID), optionally overrides `versionName`, absolutizes relative component class names, resolves `@string/` provider authority references from `resources.arsc`, rebases `<application>` content provider authorities and `<manifest>` permissions/permission-trees/permission-groups (leaving `<queries>` intact), updates launcher `<activity>`/`<activity-alias>` labels and `taskAffinity`, strips `testOnly`, optionally strips `sharedUserId`/`sharedUserLabel`, adjusts `targetSdkVersion` / `android:exported`, and stamps `io.openappcc.*` metadata.
-- **Resource table patching (`Arsc.java`)**: Updates the package name and equal-length global string pool references inside `resources.arsc`, and resolves launcher icon and authority resource paths.
+- **Manifest AST rewriting (`Axml.java`)**: Renames the package ID (same-length DEX-safe mutation, `.cloneN` suffix, or custom package ID), optionally overrides `versionName`/`versionCode`, absolutizes relative component class names, resolves `@string/` provider authority references from `resources.arsc`, rebases `<application>` content provider authorities and `<manifest>` permissions/permission-trees/permission-groups (leaving `<queries>` intact), updates launcher `<activity>`/`<activity-alias>` labels and `taskAffinity`, strips `testOnly`, optionally strips `sharedUserId`/`sharedUserLabel`, adjusts `targetSdkVersion` / `android:exported` / `documentLaunchMode`, and stamps `io.openappcc.*` metadata (including optional clone note `io.openappcc.NOTE`).
+- **Resource table & XML patching (`Arsc.java`, `Cloner.java`)**: Updates the package name and equal-length global string pool references inside `resources.arsc`, resolves launcher icon and authority resource paths, and rebases FileProvider authorities and shortcut target packages in `res/xml/*.xml`.
 - **In-place DEX string & class rebasing (`Dex.java`)**: Rewrites equal-length package/authority string constants in `classes*.dex`, supports optional **Deep Class Rename** (Dalvik class descriptors) with DEX `string_ids` sort-order verification, drops stale ART `baseline.prof`/`baseline.profm`, and recalculates DEX SHA-1 and native Adler-32 headers.
-- **Optional Pure-Java Runtime Hooks (`BootstrapProvider.java` -> `hook.dex`)**: Always injected on new clones (supporting authorized `.zip` app-data export/import and first-launch seed unpacking even when optional hooks are off), with optional signature spoofing, randomized Android ID, `FLAG_SECURE` screenshot control, custom locale, and custom `Build.MODEL`.
-- **Open `.zip` App Data Backup, Restore & Migration (`AppData.java`, `BootstrapProvider.java`)**: Exports/imports `shared_prefs/`, `databases/` (including SQLite `-wal`/`-shm`), `files/`, `no_backup/`, `__de/`, `__ext/`, `__media/`, and `app_*` as plain `.zip` archives with zip-slip protection, `shared_prefs` filename/XML package rebasing, and caller signature verification (`io.openappcc.MANAGER_CERT`). Clones from other cloning tools are detected in the **Clones** tab under the **Other Tools** filter with a **Migrate** flow to export plain `.zip` data (via SAF folder/provider picker) and upgrade/import into an `openappcc` clone (or bundle via Clone Studio's `Initial App Data (.zip)`).
-- **Icon customization (`Icon.java`)**: Applies color tinting (12-color palette), horizontal flip, `0°`/`90°`/`180°`/`270°` rotation, and numbered or custom text badges (up to 4 chars) onto launcher icons, with live preview in Clone Studio.
-- **Aligned ZIP repacking, ABI filter & V1/V2/V3 signing (`Cloner.java`)**: Supports `Keep Device ABI Only`, optional `Compress Native Libs` (`extractNativeLibs=true`), 16 KB `.so` alignment for Android 15/16, and V1/V2/V3 signing using `apksig`.
-- **On-device APK Doctor (`Doctor.java`)**: Inspects any installed app or APK for real v1/v2/v3 signing schemes, SDK versions, ABIs, provider/permission counts, split APKs, and known packer signatures.
-- **In-place Clone Updates & Split-aware Install (`MainActivity.java`, `InstallReceiver.java`)**: Updates existing clones in-place (keeping app data) from updated installed apps or external APKs, requests Android 14+ update ownership (`ENFORCE_UPDATE_OWNERSHIP`), and supports `Export APK Only`.
+- **Optional Pure-Java Runtime Hooks (`BootstrapProvider.java` -> `hook.dex`)**: Always injected on new clones (supporting authorized `.zip` app-data export/import and locked first-launch seed unpacking even when optional hooks are off), with per-hook fault isolation for signature spoofing, randomized Android ID, `FLAG_SECURE` screenshot control, custom locale/model/build props/User-Agent, status/nav bar colors, brightness, font scale, welcome message, double-Back confirm exit, minimize on Back, auto-exit timer, expiry date, incognito keyboard, clipboard auto-clear, mute notifications, ignore crashes, disable StrictMode, biometric/PIN launch lock, keep screen on, immersive mode, clear on exit, force-close on exit, WebView debugging, and JVM proxy.
+- **Open `.zip` App Data Backup, Restore & Migration (`AppData.java`, `BootstrapProvider.java`)**: Exports/imports `shared_prefs/`, `databases/` (including SQLite `-wal`/`-shm`), `files/`, `no_backup/`, `__de/`, `__ext/`, `__media/`, and `app_*` as plain `.zip` archives with zip-slip and symlink protection, `shared_prefs` filename/XML package rebasing, and caller signature verification (`io.openappcc.MANAGER_CERT`). Clones from other cloning tools are detected in the **Clones** tab under the **Other Tools** filter with a **Migrate** flow to export plain `.zip` data (via SAF folder/provider picker) and upgrade/import into an `openappcc` clone (or bundle via Clone Studio's `Initial App Data (.zip)`).
+- **Icon customization (`Icon.java`)**: Applies color tinting (12-color palette), horizontal/vertical flip, color inversion, saturation adjustment (`0%–200%`), `0°`/`90°`/`180°`/`270°` rotation, padding (`0%–25%`), custom icon image replacement, and numbered or custom text badges (up to 4 chars) onto launcher icons, with live preview in Clone Studio.
+- **Aligned ZIP repacking, ABI filter & V1/V2/V3 signing (`Cloner.java`)**: Supports `Keep Device ABI Only`, explicit ABI filter with foreign split-APK skipping (`shouldSkipAbiSplit`), optional `Compress Native Libs` (`extractNativeLibs=true`), optional `V1-Only APK Signing`, 16 KB `.so` alignment for Android 15/16, and V1/V2/V3 signing using `apksig`.
+- **On-device APK Doctor (`Doctor.java`)**: Inspects any installed app or APK for real v1/v2/v3 signing schemes, SDK versions, ABIs, provider/permission counts, split APKs, known packer signatures, and actionable `[TIP]` cloning advice.
+- **In-place Clone Updates & Split-aware Install (`MainActivity.java`, `InstallReceiver.java`)**: Updates existing clones in-place (keeping app data) with one-tap **Upgrade** (saved settings), batch **Upgrade All (N)**, or **Edit** (Clone Studio), requests Android 14+ update ownership (`ENFORCE_UPDATE_OWNERSHIP`), and supports `Export APK Only`.
 
 ## App UI
 
-- **Installed**: Searchable list of installed apps (`User Apps` / `All Apps` chips, launchable apps sorted first), batch copy stepper (`- 1 +`), batch clone number/range input (`2`, `1-3`), and external APK picker.
-- **Clone Studio**: Tap any app to customize clone number, custom launcher label, custom package ID, custom `versionName`, custom badge text (up to 4 chars), live icon preview (tint, horizontal flip, `0°`/`90°`/`180°`/`270°` rotation), `Export APK Only` toggle, `DOCTOR` inspection, and manifest switches:
-  - Same-Length Package ID, Tint & Badge Icon, In-Place DEX String Rebase, Strip `sharedUserId`, Min Target SDK (`Off`, `API 31`, `API 34`)
-  - Standalone mode (neutralize `FirebaseInitProvider` / GMS version metadata), Disable Autostart (`BOOT_COMPLETED`), Disable Widgets, Disable Link/Share Defaults, Strip Watch / Leanback surfaces, Disable Crash Reporters, Exclude From Recents, Disable `allowBackup`, Enable `debuggable`, Rotation Lock (`Off` / `Portrait` / `Landscape`)
-- **Clones**: Sub-filter chips (`openappcc`, `Other Tools`, `All`, defaulting to `openappcc`). Lists installed `openappcc` clones with colored `#n` badge and `Open`, `Upgrade`, `Data` (Export/Import `.zip`), `Doctor`, and `Uninstall` actions, plus clones from other tools (`EXT #n` badge) with `Upgrade` (builds same-package `openappcc` replacement with optional bundled `.zip` seed, prompts one-time uninstall on foreign signer, then auto-installs), `Migrate`, and bottom `Export Other Tool Data` selector (SAF folder/provider `.zip` export).
+- **Installed**: Searchable list of installed apps (`User Apps` / `All Apps` chips, compact **Sort** chip cycling `A–Z` / `Cloned` / `Updated`, `SAVED` profile pill on configured apps), batch copy stepper (`- 1 +`), batch clone number/range input (`2`, `1-3`), and external APK/XAPK picker.
+- **Clone Studio (6-Block Redesign)**: Pinned top header with live icon preview (reflecting tint, badge, rotation, horizontal/vertical flip, invert, saturation, padding, and custom icon), option filter with clear button, **Active Only** chip, **Copy From…** (copies saved settings from any configured app or clone), and **Suggested / Minimal / Privacy** presets. Options are grouped into 6 collapsible card blocks with plain-English subtitles and live `"N active"` count pills:
+  1. **Clone Identity & Naming** *(expanded)*: Clone # chips/range, custom launcher name, package ID, version name/code, clone note (`io.openappcc.NOTE`).
+  2. **Icon & Badge Studio** *(expanded)*: Tint, badge #, multi-color, badge text, badge size, rotate, flip H/V, invert colors, saturation slider (`0%–200%`), icon padding, custom icon picker, remove launcher icon.
+  3. **Packaging, DEX & Native ABIs** *(collapsed)*: Same-length ID, DEX string rebase, deep class rename, spoof original signature, keep device ABI / ABI filter spinner, compress native libs, V1-only signing, install location, min target SDK, strip `sharedUserId`, large heap, single-process, initial seed `.zip`, export APK only.
+  4. **Display, Theme & Windowing** *(collapsed)*: Rotation lock, no relayout on rotate, RTL layout, max aspect 2.4, multi-window, disable HW accel, keep screen on, immersive mode, lock screen/turn screen on, PiP, document launch mode, status/nav bar colors (`#RRGGBB` with swatch), brightness slider, font scale slider, welcome message.
+  5. **Privacy, Network & App Lock** *(collapsed, 3 sub-groups)*: *Identity & Spoofing* (Standalone GMS/Firebase, disable crash reporters, Android ID, screenshots, locale, model, build props, User-Agent); *Permissions & Network* (strip `INTERNET` / notifications / camera+mic / wake+NFC+admin, block cleartext, trust user CA, WebView opt-out, disable Custom Tabs, JVM proxy); *App Lock & Clipboard* (biometric lock, PIN lock, expiry date `YYYY-MM-DD`, incognito keyboard, clipboard auto-clear timer).
+  6. **Lifecycle, Storage & Debugging** *(collapsed, 3 sub-groups)*: *Launch & Exit* (disable autostart, widgets, link defaults, watch/TV, exclude from recents, disable backup, double-Back confirm exit, minimize on Back, clear on exit, force-close on exit, auto-exit timer); *Data & Files* (mute notifications, expose `DocumentsProvider` with warning dialog); *Developer Diagnostics* (debuggable, WebView debugging, ignore crashes, disable StrictMode, reset app settings).
+  - Searching or toggling **Active Only** auto-expands matching blocks and shows hit counts; clearing returns to Blocks 1–2 open, 3–6 collapsed.
+- **Clones**: Sub-filter chips (`openappcc (N)`, `Upgradable (N)`, `Other Tools (N)`, `All (N)`), searchable by name, package, or clone note. Shows a crisp **UPDATE** accent pill when the original app has a newer `versionCode` and displays `io.openappcc.NOTE` right on the card. When outdated `openappcc` clones exist, an **Upgrade All (N)** banner triggers sequential fast upgrades using each clone's saved settings. Row actions separate **Open**, **Upgrade** (fast, saved settings), **Edit** (Clone Studio), and **⋮** (Data Export/Import, Crash Log, APK Doctor, Uninstall). Clones from other tools show `EXT #n` badge with `Upgrade`, `Migrate`, and bottom `Export Other Tool Data` SAF flow.
 - **APKs**: Lists built APK / split-APK sets staged in cache with `Install` (signer-mismatch safe), `Upgrade`, `Modify`, `Delete`, `Delete All`, and row-tap actions (`Save / Export`, `APK Doctor`).
-- **Settings**: Engine info, 12-color badge palette preview, persistent default batch switches, external APK picker, and staged cache cleaner.
+- **Settings (5 Clear Blocks)**: Organized into titled cards with helper subtitles:
+  1. **Appearance & Theme** (Theme Mode API 31+, default badge size with live preview, 12-color palette)
+  2. **Default Cloning Profile** (baseline switches for Icon & Naming, Packaging & Engine, Privacy & Lifecycle)
+  3. **Install & Cache Hygiene** (auto-delete staged APK, clone external APK/XAPK, clear staged cache)
+  4. **Backup & Restore Settings** (export/import JSON settings, scoped reset of global defaults keeping per-app profiles)
+  5. **Engine & Compatibility Info** (version, signing engine, and tips)
 
 ## Project Structure
 
@@ -36,20 +46,20 @@ build.ps1                    Zero-Gradle PowerShell build script (aapt2, javac, 
 hook/io/openappcc/hook/
   BootstrapProvider.java     Standalone runtime hook & data transfer ContentProvider (+ opt-in DocsProvider)
 res/
-  drawable/                  Rounded card, chip, pill, button, and launcher icon drawables
+  drawable/                  Rounded card, block header, pill, chip, button, swatch, and launcher drawables
   layout/                    activity_main.xml, dialog_clone.xml, dialog_progress.xml, row_app.xml, row_clone.xml, row_apk.xml
-  values/                    colors.xml, strings.xml, styles.xml
-  values-night/              colors.xml, styles.xml (dark theme)
+  values/                    colors.xml, strings.xml, styles.xml (light theme)
+  values-night/              colors.xml, styles.xml (dark theme, exact color parity)
   xml/                       shortcuts.xml (static launcher shortcuts)
 src/io/openappcc/
-  MainActivity.java          4-tab UI controller (Installed / Clones / APKs / Settings), Clone Studio, APK Doctor dialog, PackageInstaller
+  MainActivity.java          4-tab UI controller (Installed / Clones / APKs / Settings), 6-block Clone Studio, APK Doctor, PackageInstaller
   Cloner.java                End-to-end APK cloning pipeline and apksig V1/V2/V3 signing
-  AppData.java               Open .zip backup/restore normalization and zip-slip protection
+  AppData.java               Open .zip backup/restore normalization, symlink & zip-slip protection
   Axml.java                  Binary AndroidManifest.xml AST parser and serializer
   Arsc.java                  resources.arsc package renamer and resource path resolver
-  Dex.java                   In-place DEX string patcher with checksum/SHA-1 recalculation
-  Icon.java                  Raster/adaptive icon tinting, badge drawing, and live preview
-  Doctor.java                Static APK inspector
+  Dex.java                   In-place DEX string patcher with bounds checks & checksum/SHA-1 recalculation
+  Icon.java                  Raster/adaptive icon tinting, saturation, invert, flip, rotate, badge drawing & live preview
+  Doctor.java                Static APK inspector with [TIP] advice
   InstallReceiver.java       PackageInstaller session result BroadcastReceiver
 ```
 
@@ -111,7 +121,7 @@ Add these **Repository Secrets** in GitHub (`Settings -> Secrets and variables -
 
 ## Limitations
 
-- Pure-Java runtime hooks (`sPackageManager`, `sNameValueCache`) rely on reflection and may be restricted by hidden-API enforcement on some Android 14–16 ROMs; `FLAG_SECURE` and `Locale` use public APIs.
+- Pure-Java runtime hooks (`sPackageManager`, `sNameValueCache`) rely on reflection and may be restricted by hidden-API enforcement on some Android 14–16 ROMs; `FLAG_SECURE`, `Locale`, system bars, brightness, and font scale use public APIs.
 - Apps enforcing Play Integrity, hardware-backed attestation, or native C/C++ signature checks may still fail login or push registration when cloned.
 
 ## License

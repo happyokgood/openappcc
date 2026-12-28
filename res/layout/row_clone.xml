@@ -43,6 +43,23 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/cloneUpdatePill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_update_pill"
+                    android:contentDescription="Update available"
+                    android:paddingStart="7dp"
+                    android:paddingTop="2dp"
+                    android:paddingEnd="7dp"
+                    android:paddingBottom="2dp"
+                    android:text="UPDATE"
+                    android:textColor="@color/update_pill_fg"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
                     android:id="@+id/cloneNumPill"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -75,6 +92,18 @@
                 android:maxLines="1"
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/cloneNote"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:textColor="@color/note_fg"
+                android:textSize="11sp"
+                android:textStyle="italic"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 
@@ -91,10 +120,11 @@
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_launch"
+            android:contentDescription="Open clone"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
-            android:minHeight="40dp"
+            android:minHeight="42dp"
             android:text="Open"
             android:textColor="@color/accent_dark"
             android:textSize="12sp"
@@ -107,23 +137,41 @@
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:background="@drawable/bg_btn_primary"
+            android:contentDescription="Fast upgrade clone with saved settings"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
-            android:minHeight="40dp"
+            android:minHeight="42dp"
             android:text="Upgrade"
             android:textColor="@android:color/white"
             android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/btnEditClone"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_secondary"
+            android:contentDescription="Edit clone in Clone Studio"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="1"
+            android:minHeight="42dp"
+            android:text="Edit"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/btnMoreClone"
-            android:layout_width="44dp"
+            android:layout_width="42dp"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill"
             android:contentDescription="More clone actions"
             android:gravity="center"
-            android:minHeight="40dp"
+            android:minHeight="42dp"
             android:text="&#8942;"
             android:textColor="@color/text_primary"
             android:textSize="18sp"
