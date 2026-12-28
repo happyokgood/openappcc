@@ -39,10 +39,17 @@ jobs:
           REPO_NAME="${GITHUB_REPOSITORY##*/}"
           if [ -n "${CLONE_KS_B64}" ]; then
             printf '%s' "${CLONE_KS_B64}" | base64 -d > assets/openappcc.p12
-            EFF_CLONE_ALIAS="${CLONE_ALIAS:-${REPO_NAME}}"
             EFF_CLONE_PASS="${CLONE_PASS:-${REPO_NAME}}"
+            if [ -n "${CLONE_ALIAS}" ]; then
+              EFF_CLONE_ALIAS="${CLONE_ALIAS}"
+            else
+              DETECTED_ALIAS="$(keytool -list -v -keystore assets/openappcc.p12 -storetype PKCS12 -storepass "${EFF_CLONE_PASS}" 2>/dev/null \
+                | python3 -c 'import sys; cur=None; print(next((cur for l in sys.stdin for s in [l.strip()] if not (s.startswith("Alias name:") and not (cur:=s.split(":",1)[1].strip())) and s.startswith("Entry type:") and "PrivateKeyEntry" in s and cur), ""))' || true)"
+              EFF_CLONE_ALIAS="${DETECTED_ALIAS:-${REPO_NAME}}"
+            fi
             keytool -list -keystore assets/openappcc.p12 -storetype PKCS12 -storepass "${EFF_CLONE_PASS}" >/dev/null
           else
+            echo "::warning::OPENAPPCC_KEYSTORE_B64 not set; generating fallback assets/openappcc.p12. Existing installs keep their on-device clone_keys/primary.p12 automatically; set OPENAPPCC_KEYSTORE_B64 in GitHub Secrets to keep fresh installs on the same key."
             EFF_CLONE_ALIAS="${CLONE_ALIAS:-clone}"
             EFF_CLONE_PASS="${CLONE_PASS:-$(openssl rand -hex 16)}"
             keytool -genkeypair -keystore assets/openappcc.p12 -storetype PKCS12 \

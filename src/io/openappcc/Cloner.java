@@ -40,6 +40,36 @@ public final class Cloner {
     static final String KS_ASSET = "openappcc.p12";
     static final String ANDROID_NS = Axml.ANDROID_NS;
     private static final String SAME_LEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789_";
+    private static final String CLONE_KEYS_DIR = "clone_keys";
+    private static final Object KEY_RING_LOCK = new Object();
+
+    public static final class KeyPasswordRequiredException extends Exception {
+        public KeyPasswordRequiredException(String message) {
+            super(message);
+        }
+    }
+
+    public static final class ImportedKeyResult {
+        public String sha256Hex;
+        public int totalKeys;
+        public boolean alreadyPresent;
+    }
+
+    private static final class KeyEntry {
+        final String alias;
+        final PrivateKey key;
+        final X509Certificate cert;
+        final byte[] certBytes;
+        final String sha256Hex;
+
+        KeyEntry(String alias, PrivateKey key, X509Certificate cert, byte[] certBytes, String sha256Hex) {
+            this.alias = alias;
+            this.key = key;
+            this.cert = cert;
+            this.certBytes = certBytes;
+            this.sha256Hex = sha256Hex;
+        }
+    }
 
     private Cloner() {
     }
@@ -229,6 +259,680 @@ public final class Cloner {
         Certificate cert = ks.getCertificate(SigningConfig.KS_ALIAS);
         Arrays.fill(ksPass, '\0');
         return new Object[]{key, cert};
+    }
+
+    private static File cloneKeysDir(Context ctx) {
+        File d = new File(ctx.getNoBackupFilesDir(), CLONE_KEYS_DIR);
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private static void markOwnerOnly(File f) {
+        if (f == null) return;
+        f.setReadable(false, false);
+        f.setReadable(true, true);
+        f.setWritable(false, false);
+        f.setWritable(true, true);
+    }
+
+    private static void atomicWriteBytes(File dest, byte[] data) throws Exception {
+        File parent = dest.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        File tmp = new File(parent, dest.getName() + ".tmp." + System.nanoTime());
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(data);
+            fos.getFD().sync();
+        }
+        markOwnerOnly(tmp);
+        if (!tmp.renameTo(dest)) {
+            if (dest.exists()) dest.delete();
+            if (!tmp.renameTo(dest)) {
+                tmp.delete();
+                throw new IllegalStateException("Failed to write " + dest.getName());
+            }
+        }
+        markOwnerOnly(dest);
+    }
+
+    private static void saveKeyFiles(File dir, String baseName, byte[] p12Bytes, String alias, String pass) throws Exception {
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("alias", alias != null ? alias : "");
+        props.setProperty("pass", pass != null ? pass : "");
+        ByteArrayOutputStream propOut = new ByteArrayOutputStream();
+        props.store(propOut, null);
+        atomicWriteBytes(new File(dir, baseName + ".p12"), p12Bytes);
+        atomicWriteBytes(new File(dir, baseName + ".properties"), propOut.toByteArray());
+    }
+
+    private static byte[] readFileBytes(File f) throws Exception {
+        try (FileInputStream fis = new FileInputStream(f)) {
+            return readAll(fis);
+        }
+    }
+
+    private static KeyEntry loadKeyEntry(byte[] p12Bytes, String alias, String pass) throws Exception {
+        KeyStore ks = KeyStore.getInstance("PKCS12");
+        char[] pw = (pass != null ? pass : "").toCharArray();
+        try {
+            ks.load(new java.io.ByteArrayInputStream(p12Bytes), pw);
+            String useAlias = alias;
+            if (useAlias == null || useAlias.isEmpty() || !ks.isKeyEntry(useAlias)) {
+                useAlias = null;
+                Enumeration<String> al = ks.aliases();
+                while (al.hasMoreElements()) {
+                    String a = al.nextElement();
+                    if (ks.isKeyEntry(a)) {
+                        useAlias = a;
+                        break;
+                    }
+                }
+            }
+            if (useAlias == null) return null;
+            PrivateKey key = (PrivateKey) ks.getKey(useAlias, pw);
+            Certificate cert = ks.getCertificate(useAlias);
+            if (key == null || !(cert instanceof X509Certificate)) return null;
+            byte[] certBytes = cert.getEncoded();
+            return new KeyEntry(useAlias, key, (X509Certificate) cert, certBytes, sha256Hex(certBytes));
+        } finally {
+            Arrays.fill(pw, '\0');
+        }
+    }
+
+    private static KeyEntry loadKeyFromFiles(File p12File, File propFile) {
+        if (!p12File.isFile() || !propFile.isFile()) return null;
+        try {
+            byte[] p12Bytes = readFileBytes(p12File);
+            java.util.Properties props = new java.util.Properties();
+            try (FileInputStream fis = new FileInputStream(propFile)) {
+                props.load(fis);
+            }
+            return loadKeyEntry(p12Bytes, props.getProperty("alias", ""), props.getProperty("pass", ""));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static KeyEntry loadBundledKeyEntry(Context ctx) {
+        try {
+            byte[] p12Bytes;
+            try (InputStream in = ctx.getAssets().open(KS_ASSET)) {
+                p12Bytes = readAll(in);
+            }
+            return loadKeyEntry(p12Bytes, SigningConfig.KS_ALIAS, SigningConfig.KS_PASS);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static void ensurePrimaryKey(Context ctx) {
+        synchronized (KEY_RING_LOCK) {
+            try {
+                File dir = cloneKeysDir(ctx);
+                File p12 = new File(dir, "primary.p12");
+                File prop = new File(dir, "primary.properties");
+                if (loadKeyFromFiles(p12, prop) != null) return;
+                byte[] bundled;
+                try (InputStream in = ctx.getAssets().open(KS_ASSET)) {
+                    bundled = readAll(in);
+                }
+                if (loadKeyEntry(bundled, SigningConfig.KS_ALIAS, SigningConfig.KS_PASS) != null) {
+                    saveKeyFiles(dir, "primary", bundled, SigningConfig.KS_ALIAS, SigningConfig.KS_PASS);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static List<KeyEntry> loadAllCandidateKeys(Context ctx) {
+        synchronized (KEY_RING_LOCK) {
+            ensurePrimaryKey(ctx);
+            LinkedHashMap<String, KeyEntry> map = new LinkedHashMap<>();
+            File dir = cloneKeysDir(ctx);
+            KeyEntry primary = loadKeyFromFiles(new File(dir, "primary.p12"), new File(dir, "primary.properties"));
+            if (primary != null) map.put(primary.sha256Hex, primary);
+            File[] files = dir.listFiles();
+            if (files != null) {
+                Arrays.sort(files, (a, b) -> a.getName().compareTo(b.getName()));
+                for (File f : files) {
+                    String n = f.getName();
+                    if (n.startsWith("ring_") && n.endsWith(".p12")) {
+                        String base = n.substring(0, n.length() - 4);
+                        KeyEntry e = loadKeyFromFiles(f, new File(dir, base + ".properties"));
+                        if (e != null && !map.containsKey(e.sha256Hex)) {
+                            map.put(e.sha256Hex, e);
+                        }
+                    }
+                }
+            }
+            KeyEntry bundled = loadBundledKeyEntry(ctx);
+            if (bundled != null && !map.containsKey(bundled.sha256Hex)) {
+                map.put(bundled.sha256Hex, bundled);
+            }
+            return new ArrayList<>(map.values());
+        }
+    }
+
+    private static List<byte[]> installedCertsForPackage(Context ctx, String pkg) {
+        List<byte[]> out = new ArrayList<>();
+        if (pkg == null || pkg.isEmpty()) return out;
+        try {
+            android.content.pm.PackageInfo pi = ctx.getPackageManager()
+                    .getPackageInfo(pkg, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+            if (pi == null || pi.signingInfo == null) return out;
+            android.content.pm.SigningInfo si = pi.signingInfo;
+            android.content.pm.Signature[] sigs = si.hasMultipleSigners()
+                    ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+            if (sigs != null) {
+                for (android.content.pm.Signature s : sigs) {
+                    if (s != null) out.add(s.toByteArray());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static KeyEntry findMatchingKeyEntry(Context ctx, String pkg) {
+        List<byte[]> installedCerts = installedCertsForPackage(ctx, pkg);
+        if (installedCerts.isEmpty()) return null;
+        for (KeyEntry e : loadAllCandidateKeys(ctx)) {
+            for (byte[] ic : installedCerts) {
+                if (Arrays.equals(e.certBytes, ic)) return e;
+            }
+        }
+        return null;
+    }
+
+    public static boolean hasMatchingKeyForInstalledPackage(Context ctx, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        List<byte[]> installedCerts = installedCertsForPackage(ctx, pkg);
+        if (installedCerts.isEmpty()) return true;
+        for (KeyEntry e : loadAllCandidateKeys(ctx)) {
+            for (byte[] ic : installedCerts) {
+                if (Arrays.equals(e.certBytes, ic)) return true;
+            }
+        }
+        return false;
+    }
+
+    static String resolveTargetPackage(File srcApk, Options opts) {
+        if (opts != null && opts.overridePackage != null && !opts.overridePackage.isEmpty()) {
+            return opts.overridePackage;
+        }
+        if (srcApk == null || !srcApk.isFile()) return null;
+        try (ZipFile zip = new ZipFile(srcApk)) {
+            ZipEntry man = zip.getEntry("AndroidManifest.xml");
+            if (man == null) return null;
+            Axml ax;
+            try (InputStream in = zip.getInputStream(man)) {
+                ax = Axml.parse(readAll(in));
+            }
+            Axml.Node manifest = ax.element("manifest");
+            Axml.Attr pkgAttr = manifest == null ? null : Axml.attr(manifest, "package");
+            if (pkgAttr == null || pkgAttr.raw == null) return null;
+            String oldPkg = pkgAttr.raw;
+            Axml.Node prevOrig = findMetaNode(ax, "io.openappcc.ORIGINAL");
+            Axml.Attr prevOrigVal = prevOrig != null ? Axml.attr(prevOrig, "value") : null;
+            String baseOrig = (prevOrigVal != null && prevOrigVal.raw != null && !prevOrigVal.raw.isEmpty())
+                    ? prevOrigVal.raw : oldPkg;
+            int num = opts != null ? opts.cloneNumber : 1;
+            boolean sameLen = opts == null || opts.sameLength;
+            return generatePackage(baseOrig, num, sameLen);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static Object[] loadKeyForPackage(Context ctx, String targetPkg) throws Exception {
+        ensurePrimaryKey(ctx);
+        if (targetPkg != null && !targetPkg.isEmpty()) {
+            KeyEntry match = findMatchingKeyEntry(ctx, targetPkg);
+            if (match != null) return new Object[]{match.key, match.cert};
+        }
+        List<KeyEntry> all = loadAllCandidateKeys(ctx);
+        if (!all.isEmpty()) {
+            KeyEntry primary = all.get(0);
+            return new Object[]{primary.key, primary.cert};
+        }
+        return loadKey(ctx);
+    }
+
+    private static int readLe32(byte[] b, int off) {
+        return (b[off] & 0xff) | ((b[off + 1] & 0xff) << 8)
+                | ((b[off + 2] & 0xff) << 16) | ((b[off + 3] & 0xff) << 24);
+    }
+
+    private static int[] readUleb128(byte[] b, int off) {
+        int result = 0;
+        int shift = 0;
+        int pos = off;
+        for (int i = 0; i < 5 && pos < b.length; i++) {
+            int cur = b[pos++] & 0xff;
+            result |= (cur & 0x7f) << shift;
+            if ((cur & 0x80) == 0) return new int[]{result, pos};
+            shift += 7;
+        }
+        return null;
+    }
+
+    private static String readDexString(byte[] b, int strIdsOff, int strIdsSize, int idx) {
+        if (idx < 0 || idx >= strIdsSize) return null;
+        long ptr = (strIdsOff & 0xffffffffL) + idx * 4L;
+        if (ptr + 4 > b.length) return null;
+        int dataOff = readLe32(b, (int) ptr);
+        if (dataOff < 0 || dataOff >= b.length) return null;
+        int[] lenPos = readUleb128(b, dataOff);
+        if (lenPos == null) return null;
+        int start = lenPos[1];
+        int end = start;
+        while (end < b.length && b[end] != 0) end++;
+        if (end >= b.length) return null;
+        return new String(b, start, end - start, StandardCharsets.UTF_8);
+    }
+
+    static List<String> extractSigningConfigStringsFromDex(byte[] b) {
+        List<String> out = new ArrayList<>();
+        if (b == null || b.length < 112) return out;
+        if (b[0] != 'd' || b[1] != 'e' || b[2] != 'x' || b[3] != '\n') return out;
+        int strIdsSize = readLe32(b, 56);
+        int strIdsOff = readLe32(b, 60);
+        int typeIdsSize = readLe32(b, 64);
+        int typeIdsOff = readLe32(b, 68);
+        int classDefsSize = readLe32(b, 96);
+        int classDefsOff = readLe32(b, 100);
+        if (strIdsSize <= 0 || typeIdsSize <= 0 || classDefsSize <= 0
+                || strIdsOff < 0 || typeIdsOff < 0 || classDefsOff < 0) {
+            return out;
+        }
+        for (int i = 0; i < classDefsSize; i++) {
+            long cOffLong = (classDefsOff & 0xffffffffL) + i * 32L;
+            if (cOffLong + 32 > b.length) break;
+            int cOff = (int) cOffLong;
+            int classTypeIdx = readLe32(b, cOff);
+            if (classTypeIdx < 0 || classTypeIdx >= typeIdsSize) continue;
+            long tOffLong = (typeIdsOff & 0xffffffffL) + classTypeIdx * 4L;
+            if (tOffLong + 4 > b.length) continue;
+            int descStrIdx = readLe32(b, (int) tOffLong);
+            String desc = readDexString(b, strIdsOff, strIdsSize, descStrIdx);
+            if (!"Lio/openappcc/SigningConfig;".equals(desc) && !"Lio/openappcc/Cloner;".equals(desc)) continue;
+            int staticValsOff = readLe32(b, cOff + 28);
+            if (staticValsOff <= 0 || staticValsOff >= b.length) continue;
+            int[] arrLen = readUleb128(b, staticValsOff);
+            if (arrLen == null) continue;
+            int count = arrLen[0];
+            int p = arrLen[1];
+            for (int k = 0; k < count && p < b.length; k++) {
+                int hdr = b[p++] & 0xff;
+                int vType = hdr & 0x1f;
+                int vArg = (hdr >>> 5) & 0x7;
+                int vLen = vType == 0x1e || vType == 0x1f ? 0 : (vArg + 1);
+                if (p + vLen > b.length) break;
+                if (vType == 0x17) {
+                    int sIdx = 0;
+                    for (int j = 0; j < vLen; j++) {
+                        sIdx |= (b[p + j] & 0xff) << (j * 8);
+                    }
+                    String s = readDexString(b, strIdsOff, strIdsSize, sIdx);
+                    if (s != null && !s.isEmpty() && !out.contains(s)) out.add(s);
+                }
+                p += vLen;
+            }
+        }
+        return out;
+    }
+
+    private static ImportedKeyResult storeImportedKey(Context ctx, byte[] p12Bytes, KeyEntry imported, String pass)
+            throws Exception {
+        synchronized (KEY_RING_LOCK) {
+            ensurePrimaryKey(ctx);
+            File dir = cloneKeysDir(ctx);
+            boolean alreadyPresent = false;
+            for (KeyEntry existing : loadAllCandidateKeys(ctx)) {
+                if (existing.sha256Hex.equals(imported.sha256Hex)) {
+                    alreadyPresent = true;
+                    break;
+                }
+            }
+            File primP12 = new File(dir, "primary.p12");
+            File primProp = new File(dir, "primary.properties");
+            KeyEntry curPrimary = loadKeyFromFiles(primP12, primProp);
+            if (curPrimary != null && !curPrimary.sha256Hex.equals(imported.sha256Hex)) {
+                String oldBase = "ring_" + curPrimary.sha256Hex.substring(0, 16);
+                File oldP12 = new File(dir, oldBase + ".p12");
+                File oldProp = new File(dir, oldBase + ".properties");
+                if (!oldP12.isFile() || !oldProp.isFile()) {
+                    byte[] oldP12Bytes = readFileBytes(primP12);
+                    java.util.Properties oldProps = new java.util.Properties();
+                    try (FileInputStream fis = new FileInputStream(primProp)) {
+                        oldProps.load(fis);
+                    }
+                    saveKeyFiles(dir, oldBase, oldP12Bytes,
+                            oldProps.getProperty("alias", curPrimary.alias),
+                            oldProps.getProperty("pass", ""));
+                }
+            }
+            saveKeyFiles(dir, "primary", p12Bytes, imported.alias, pass);
+            ImportedKeyResult res = new ImportedKeyResult();
+            res.sha256Hex = imported.sha256Hex;
+            res.alreadyPresent = alreadyPresent;
+            res.totalKeys = loadAllCandidateKeys(ctx).size();
+            return res;
+        }
+    }
+
+    public static ImportedKeyResult importCloneKey(Context ctx, File file, String manualPass, String manualAlias)
+            throws Exception {
+        return importCloneKeyInternal(ctx, file, manualPass, manualAlias, 0);
+    }
+
+    private static ImportedKeyResult importCloneKeyInternal(Context ctx, File file, String manualPass,
+                                                            String manualAlias, int depth) throws Exception {
+        if (file == null || !file.isFile() || file.length() < 4) {
+            throw new IllegalArgumentException("Selected file is empty or unreadable");
+        }
+        byte[] magic = new byte[4];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            if (fis.read(magic) != 4) throw new IllegalArgumentException("Cannot read selected file");
+        }
+        boolean isZip = magic[0] == 'P' && magic[1] == 'K' && magic[2] == 0x03 && magic[3] == 0x04;
+        if (isZip) {
+            try (ZipFile zf = new ZipFile(file)) {
+                ZipEntry p12Entry = zf.getEntry("assets/" + KS_ASSET);
+                if (p12Entry != null) {
+                    byte[] p12Bytes;
+                    try (InputStream in = zf.getInputStream(p12Entry)) {
+                        p12Bytes = readAll(in);
+                    }
+                    List<String> extracted = new ArrayList<>();
+                    Enumeration<? extends ZipEntry> it = zf.entries();
+                    while (it.hasMoreElements()) {
+                        ZipEntry e = it.nextElement();
+                        if (e.getName().matches("classes\\d*\\.dex")) {
+                            byte[] dexBytes;
+                            try (InputStream in = zf.getInputStream(e)) {
+                                dexBytes = readAll(in);
+                            }
+                            extracted.addAll(extractSigningConfigStringsFromDex(dexBytes));
+                            if (extracted.size() >= 2) break;
+                        }
+                    }
+                    List<String[]> pairs = new ArrayList<>();
+                    if (manualPass != null) {
+                        pairs.add(new String[]{manualAlias, manualPass});
+                    }
+                    int cap = Math.min(extracted.size(), 16);
+                    for (int i = 0; i < cap; i++) {
+                        String s = extracted.get(i);
+                        pairs.add(new String[]{"clone", s});
+                        pairs.add(new String[]{"openappcc", s});
+                        pairs.add(new String[]{null, s});
+                        for (int j = 0; j < cap; j++) {
+                            if (i != j) pairs.add(new String[]{extracted.get(j), s});
+                        }
+                    }
+                    for (String[] pair : pairs) {
+                        try {
+                            KeyEntry ke = loadKeyEntry(p12Bytes, pair[0], pair[1]);
+                            if (ke != null) return storeImportedKey(ctx, p12Bytes, ke, pair[1]);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    throw new KeyPasswordRequiredException("Could not unlock assets/" + KS_ASSET + " automatically; enter its keystore password.");
+                }
+                if (depth < 1) {
+                    Enumeration<? extends ZipEntry> it = zf.entries();
+                    while (it.hasMoreElements()) {
+                        ZipEntry e = it.nextElement();
+                        if (!e.isDirectory() && e.getName().toLowerCase(Locale.US).endsWith(".apk")) {
+                            File tmp = new File(ctx.getCacheDir(), "import_inner_" + System.nanoTime() + ".apk");
+                            try (InputStream in = zf.getInputStream(e); FileOutputStream fos = new FileOutputStream(tmp)) {
+                                byte[] buf = new byte[65536];
+                                int r;
+                                while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
+                            }
+                            try {
+                                return importCloneKeyInternal(ctx, tmp, manualPass, manualAlias, depth + 1);
+                            } finally {
+                                if (tmp.exists()) tmp.delete();
+                            }
+                        }
+                    }
+                }
+            }
+            throw new IllegalArgumentException("ZIP/APK does not contain assets/" + KS_ASSET);
+        }
+        if (manualPass == null) {
+            throw new KeyPasswordRequiredException("Password required for .p12 keystore");
+        }
+        byte[] p12Bytes = readFileBytes(file);
+        KeyEntry ke;
+        try {
+            ke = loadKeyEntry(p12Bytes, manualAlias, manualPass);
+        } catch (Throwable t) {
+            throw new KeyPasswordRequiredException("Wrong password or invalid .p12 keystore");
+        }
+        if (ke == null) {
+            throw new KeyPasswordRequiredException("No private key found (check password/alias)");
+        }
+        return storeImportedKey(ctx, p12Bytes, ke, manualPass);
+    }
+
+    public static String exportPrimaryKey(Context ctx, OutputStream out, char[] exportPass) throws Exception {
+        ensurePrimaryKey(ctx);
+        List<KeyEntry> all = loadAllCandidateKeys(ctx);
+        if (all.isEmpty()) throw new IllegalStateException("No clone signing key available");
+        KeyEntry primary = all.get(0);
+        KeyStore ks = KeyStore.getInstance("PKCS12");
+        ks.load(null, null);
+        ks.setKeyEntry("clone", primary.key, exportPass, new Certificate[]{primary.cert});
+        ks.store(out, exportPass);
+        return primary.sha256Hex.substring(0, 12);
+    }
+
+    public static String describeKeyRing(Context ctx, Set<String> installedClonePkgs) {
+        List<KeyEntry> keys = loadAllCandidateKeys(ctx);
+        if (keys.isEmpty()) return "Clone Key Ring: unavailable";
+        String primShort = keys.get(0).sha256Hex.substring(0, 12).toUpperCase(Locale.US);
+        int total = installedClonePkgs == null ? 0 : installedClonePkgs.size();
+        int matched = 0;
+        if (installedClonePkgs != null) {
+            for (String pkg : installedClonePkgs) {
+                if (hasMatchingKeyForInstalledPackage(ctx, pkg)) matched++;
+            }
+        }
+        return "Primary key: " + primShort + " • " + keys.size() + " key(s) saved"
+                + (total > 0 ? (" • Matches " + matched + "/" + total + " openappcc clone(s)") : "");
+    }
+
+    public static void resignApksForPackage(Context ctx, List<File> apkFiles, String targetPkg, boolean v1Only)
+            throws Exception {
+        if (apkFiles == null || apkFiles.isEmpty()) return;
+        ensurePrimaryKey(ctx);
+        KeyEntry ke = targetPkg != null ? findMatchingKeyEntry(ctx, targetPkg) : null;
+        if (ke == null) {
+            List<KeyEntry> all = loadAllCandidateKeys(ctx);
+            if (all.isEmpty()) throw new IllegalStateException("No clone signing key available");
+            ke = all.get(0);
+        }
+        byte[] copyBuf = new byte[65536];
+        for (File apk : apkFiles) {
+            if (apk == null || !apk.isFile()) continue;
+            File parent = apk.getParentFile();
+            File unsignedTmp = new File(parent, apk.getName() + ".resign_unsigned");
+            File signedTmp = new File(parent, apk.getName() + ".resigned");
+            ZipFile zf = null;
+            ZipOutputStream zos = null;
+            try {
+                zf = new ZipFile(apk);
+                Counting counting = new Counting(new BufferedOutputStream(new FileOutputStream(unsignedTmp), 1 << 16));
+                zos = new ZipOutputStream(counting);
+                zos.setLevel(9);
+                Enumeration<? extends ZipEntry> it = zf.entries();
+                while (it.hasMoreElements()) {
+                    ZipEntry e = it.nextElement();
+                    String name = e.getName();
+                    if (name.endsWith("/") || isSignatureFile(name)) continue;
+                    ZipEntry ne = new ZipEntry(name);
+                    if (e.getMethod() == ZipEntry.STORED) {
+                        long size = 0;
+                        CRC32 crc = new CRC32();
+                        try (InputStream in = zf.getInputStream(e)) {
+                            int r;
+                            while ((r = in.read(copyBuf)) > 0) {
+                                crc.update(copyBuf, 0, r);
+                                size += r;
+                            }
+                        }
+                        ne.setMethod(ZipEntry.STORED);
+                        ne.setSize(size);
+                        ne.setCompressedSize(size);
+                        ne.setCrc(crc.getValue());
+                        int align = name.endsWith(".so") ? 16384 : 4;
+                        long base = counting.count + 30 + name.getBytes(StandardCharsets.UTF_8).length;
+                        int pad = (int) ((align - (base % align)) % align);
+                        if (pad > 0 && pad < 4) pad += align;
+                        if (pad >= 4) {
+                            byte[] extra = new byte[pad];
+                            int len = pad - 4;
+                            extra[2] = (byte) (len & 0xff);
+                            extra[3] = (byte) ((len >>> 8) & 0xff);
+                            ne.setExtra(extra);
+                        }
+                    }
+                    zos.putNextEntry(ne);
+                    try (InputStream in = zf.getInputStream(e)) {
+                        int r;
+                        while ((r = in.read(copyBuf)) > 0) zos.write(copyBuf, 0, r);
+                    }
+                    zos.closeEntry();
+                }
+                zos.finish();
+                zos.flush();
+                zos.close();
+                zos = null;
+                zf.close();
+                zf = null;
+
+                com.android.apksig.ApkSigner.SignerConfig sc =
+                        new com.android.apksig.ApkSigner.SignerConfig.Builder(ke.alias, ke.key, Collections.singletonList(ke.cert))
+                                .build();
+                new com.android.apksig.ApkSigner.Builder(Collections.singletonList(sc))
+                        .setInputApk(unsignedTmp)
+                        .setOutputApk(signedTmp)
+                        .setV1SigningEnabled(true)
+                        .setV2SigningEnabled(!v1Only)
+                        .setV3SigningEnabled(!v1Only)
+                        .build()
+                        .sign();
+                if (!signedTmp.renameTo(apk)) {
+                    apk.delete();
+                    if (!signedTmp.renameTo(apk)) {
+                        throw new IllegalStateException("Failed to replace " + apk.getName());
+                    }
+                }
+            } finally {
+                if (zos != null) try { zos.close(); } catch (Exception ignored) {}
+                if (zf != null) try { zf.close(); } catch (Exception ignored) {}
+                if (unsignedTmp.exists()) unsignedTmp.delete();
+                if (signedTmp.exists()) signedTmp.delete();
+            }
+        }
+    }
+
+    public static void bundleSeedIntoApk(Context ctx, File baseApk, File seedZip, String targetPkg, boolean v1Only)
+            throws Exception {
+        if (baseApk == null || !baseApk.isFile() || seedZip == null || !seedZip.isFile()) {
+            throw new IllegalArgumentException("Base APK or seed backup missing");
+        }
+        String seedEntryName = "assets/" + AppData.SEED_ASSET;
+        File parent = baseApk.getParentFile();
+        File unsignedTmp = new File(parent, baseApk.getName() + ".seed_unsigned");
+        File signedTmp = new File(parent, baseApk.getName() + ".seed_signed");
+        ZipFile zf = null;
+        ZipOutputStream zos = null;
+        byte[] copyBuf = new byte[65536];
+        try {
+            zf = new ZipFile(baseApk);
+            Counting counting = new Counting(new BufferedOutputStream(new FileOutputStream(unsignedTmp), 1 << 16));
+            zos = new ZipOutputStream(counting);
+            zos.setLevel(9);
+            Enumeration<? extends ZipEntry> it = zf.entries();
+            while (it.hasMoreElements()) {
+                ZipEntry e = it.nextElement();
+                String name = e.getName();
+                if (name.endsWith("/") || isSignatureFile(name) || seedEntryName.equals(name)) continue;
+                ZipEntry ne = new ZipEntry(name);
+                if (e.getMethod() == ZipEntry.STORED) {
+                    long size = 0;
+                    CRC32 crc = new CRC32();
+                    try (InputStream in = zf.getInputStream(e)) {
+                        int r;
+                        while ((r = in.read(copyBuf)) > 0) {
+                            crc.update(copyBuf, 0, r);
+                            size += r;
+                        }
+                    }
+                    ne.setMethod(ZipEntry.STORED);
+                    ne.setSize(size);
+                    ne.setCompressedSize(size);
+                    ne.setCrc(crc.getValue());
+                    int align = name.endsWith(".so") ? 16384 : 4;
+                    long base = counting.count + 30 + name.getBytes(StandardCharsets.UTF_8).length;
+                    int pad = (int) ((align - (base % align)) % align);
+                    if (pad > 0 && pad < 4) pad += align;
+                    if (pad >= 4) {
+                        byte[] extra = new byte[pad];
+                        int len = pad - 4;
+                        extra[2] = (byte) (len & 0xff);
+                        extra[3] = (byte) ((len >>> 8) & 0xff);
+                        ne.setExtra(extra);
+                    }
+                }
+                zos.putNextEntry(ne);
+                try (InputStream in = zf.getInputStream(e)) {
+                    int r;
+                    while ((r = in.read(copyBuf)) > 0) zos.write(copyBuf, 0, r);
+                }
+                zos.closeEntry();
+            }
+            zos.putNextEntry(new ZipEntry(seedEntryName));
+            try (FileInputStream sIn = new FileInputStream(seedZip)) {
+                int r;
+                while ((r = sIn.read(copyBuf)) > 0) zos.write(copyBuf, 0, r);
+            }
+            zos.closeEntry();
+            zos.finish();
+            zos.flush();
+            zos.close();
+            zos = null;
+            zf.close();
+            zf = null;
+
+            Object[] ks = loadKeyForPackage(ctx, targetPkg);
+            com.android.apksig.ApkSigner.SignerConfig sc =
+                    new com.android.apksig.ApkSigner.SignerConfig.Builder(
+                            SigningConfig.KS_ALIAS, (PrivateKey) ks[0],
+                            Collections.singletonList((X509Certificate) ks[1])).build();
+            new com.android.apksig.ApkSigner.Builder(Collections.singletonList(sc))
+                    .setInputApk(unsignedTmp)
+                    .setOutputApk(signedTmp)
+                    .setV1SigningEnabled(true)
+                    .setV2SigningEnabled(!v1Only)
+                    .setV3SigningEnabled(!v1Only)
+                    .build()
+                    .sign();
+            if (!signedTmp.renameTo(baseApk)) {
+                baseApk.delete();
+                if (!signedTmp.renameTo(baseApk)) {
+                    throw new IllegalStateException("Failed to replace " + baseApk.getName());
+                }
+            }
+        } finally {
+            if (zos != null) try { zos.close(); } catch (Exception ignored) {}
+            if (zf != null) try { zf.close(); } catch (Exception ignored) {}
+            if (unsignedTmp.exists()) unsignedTmp.delete();
+            if (signedTmp.exists()) signedTmp.delete();
+        }
     }
 
     static byte[] readAll(InputStream in) throws Exception {
@@ -1630,7 +2334,7 @@ public final class Cloner {
     }
 
     public static Result clone(Context ctx, File srcApk, File outFile, Options opts) throws Exception {
-        Object[] ks = loadKey(ctx);
+        Object[] ks = loadKeyForPackage(ctx, resolveTargetPackage(srcApk, opts));
         if (opts != null && !opts.isSplit && (opts.managerCertSha256 == null || opts.managerCertSha256.isEmpty())) {
             opts.managerCertSha256 = ownCertSha256(ctx);
         }

@@ -97,6 +97,8 @@ public class MainActivity extends Activity {
     private static final int REQ_EXPORT_PREFS = 411;
     private static final int REQ_IMPORT_PREFS = 412;
     private static final int REQ_PICK_CUSTOM_ICON = 413;
+    private static final int REQ_IMPORT_CLONE_KEY = 414;
+    private static final int REQ_EXPORT_CLONE_KEY = 415;
     private static final String PREFS = "openappcc_prefs";
     private File pendingExportApk;
     private CloneRow pendingUpdateClone;
@@ -110,10 +112,13 @@ public class MainActivity extends Activity {
     private File pendingCustomIconFile;
     private Button pendingCustomIconBtn;
     private Runnable pendingCustomIconRefresh;
-    private byte[] cachedCloneSignerBytes;
     private List<File> pendingReplaceFiles;
     private String pendingReplacePkg;
     private File pendingReplaceExportFile;
+    private List<List<File>> pendingBatchResignSets;
+    private List<String> pendingBatchResignPkgs;
+    private char[] pendingExportKeyPass;
+    private TextView settingsKeyRingInfoTv;
 
     static final class AppRow {
         String label, pkg, versionName, sourceDir;
@@ -255,6 +260,9 @@ public class MainActivity extends Activity {
                     .setType("*/*");
             startActivityForResult(i, REQ_IMPORT_PREFS);
         });
+        settingsKeyRingInfoTv = findViewById(R.id.settingsKeyRingInfo);
+        findViewById(R.id.settingsImportCloneKey).setOnClickListener(v -> launchImportCloneKeyPicker());
+        findViewById(R.id.settingsExportCloneKey).setOnClickListener(v -> promptExportCloneKey());
 
         TextView chipUser = findViewById(R.id.chipUser);
         TextView chipAll = findViewById(R.id.chipAll);
@@ -508,7 +516,7 @@ public class MainActivity extends Activity {
     }
 
     private void setupSettings() {
-        String ver = "1.7.0";
+        String ver = "1.7.1";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) ver = pi.versionName;
@@ -518,8 +526,9 @@ public class MainActivity extends Activity {
         about.setText("Package: io.openappcc v" + ver + "\n"
                 + "Engine: AST AXML + ARSC + In-Place DEX + V1/V2/V3 apksig\n"
                 + "Data Transfer: Open .zip Export/Import & Seed Bundling\n"
-                + "Keystore: embedded assets/openappcc.p12\n"
-                + "Tip: Tap any installed app to customize switches or long-press for APK Doctor.");
+                + "Keystore: persistent no_backup/clone_keys/ key ring\n"
+                + "Tip: Import an older openappcc APK/.p12 to upgrade old clones in-place.");
+        refreshKeyRingInfo();
 
         LinearLayout row1 = findViewById(R.id.paletteRow1);
         LinearLayout row2 = findViewById(R.id.paletteRow2);
@@ -2481,21 +2490,67 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private byte[] getCloneSignerCertBytes() {
-        if (cachedCloneSignerBytes != null) return cachedCloneSignerBytes;
-        char[] ksPass = SigningConfig.KS_PASS.toCharArray();
-        try (InputStream in = getAssets().open(Cloner.KS_ASSET)) {
-            KeyStore ks = KeyStore.getInstance("PKCS12");
-            ks.load(in, ksPass);
-            Certificate cert = ks.getCertificate(SigningConfig.KS_ALIAS);
-            if (cert != null) {
-                cachedCloneSignerBytes = cert.getEncoded();
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            Arrays.fill(ksPass, '\0');
+    private void launchImportCloneKeyPicker() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*");
+        startActivityForResult(i, REQ_IMPORT_CLONE_KEY);
+    }
+
+    private void promptExportCloneKey() {
+        EditText pwEt = new EditText(this);
+        pwEt.setHint("Export password (min 6 chars)");
+        pwEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        int pad = dp(16);
+        pwEt.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(this)
+                .setTitle("Export Clone Key (.p12)")
+                .setMessage("Choose a password to protect your clone-signing key backup. Keep it safe so future installs can upgrade existing clones in-place.")
+                .setView(pwEt)
+                .setPositiveButton("Save .p12", (d, w) -> {
+                    String pw = pwEt.getText() != null ? pwEt.getText().toString() : "";
+                    if (pw.length() < 6) {
+                        Toast.makeText(this, "Password must be at least 6 characters", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    pendingExportKeyPass = pw.toCharArray();
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("application/x-pkcs12")
+                            .putExtra(Intent.EXTRA_TITLE, "openappcc-clone-key.p12");
+                    startActivityForResult(i, REQ_EXPORT_CLONE_KEY);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void refreshKeyRingInfo() {
+        if (settingsKeyRingInfoTv == null) return;
+        final Set<String> ownPkgs = new HashSet<>();
+        for (CloneRow c : cloneRows) {
+            if (!c.isOtherTool && c.pkg != null) ownPkgs.add(c.pkg);
         }
-        return cachedCloneSignerBytes;
+        worker.execute(() -> {
+            String desc = Cloner.describeKeyRing(this, ownPkgs);
+            runOnUiThread(() -> {
+                if (uiAlive() && settingsKeyRingInfoTv != null) {
+                    settingsKeyRingInfoTv.setText(desc);
+                }
+            });
+        });
+    }
+
+    private boolean isInstalledOpenappccClone(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        for (CloneRow c : cloneRows) {
+            if (pkg.equals(c.pkg)) return !c.isOtherTool;
+        }
+        try {
+            ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, PackageManager.GET_META_DATA);
+            return ai != null && ai.metaData != null && ai.metaData.containsKey("io.openappcc.CLONE");
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private boolean isPackageInstalled(String pkg) {
@@ -2509,31 +2564,94 @@ public class MainActivity extends Activity {
     }
 
     private boolean hasDifferentInstalledSigner(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return false;
-        try {
-            PackageInfo pi = getPackageManager().getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES);
-            if (pi == null) return false;
-            byte[] ourCert = getCloneSignerCertBytes();
-            if (ourCert == null) return false;
-            SigningInfo si = pi.signingInfo;
-            if (si == null) return false;
-            Signature[] sigs = si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
-            if (sigs == null || sigs.length == 0) return false;
-            for (Signature s : sigs) {
-                if (Arrays.equals(ourCert, s.toByteArray())) return false;
-            }
-            return true;
-        } catch (PackageManager.NameNotFoundException notInstalled) {
-            return false;
-        } catch (Throwable ignored) {
-            return false;
+        return !Cloner.hasMatchingKeyForInstalledPackage(this, pkg);
+    }
+
+    private void backupAndReplaceOldClone(List<File> files, String pkg, File exportFile, boolean hasSeed) {
+        if (hasSeed || files == null || files.isEmpty()) {
+            startActivityForResult(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)),
+                    REQ_REPLACE_UNINSTALL);
+            return;
         }
+        AlertDialog busy = showBusyDialog("Backing Up Clone Data", "Exporting data from " + pkg + " before replace...");
+        worker.execute(() -> {
+            File tmpSeed = new File(getCacheDir(), "auto_backup_" + System.nanoTime() + ".zip");
+            try {
+                Uri srcUri = Uri.parse("content://" + pkg + ".openappcc.bootstrap/export");
+                long total = 0;
+                try (InputStream in = getContentResolver().openInputStream(srcUri);
+                     FileOutputStream out = new FileOutputStream(tmpSeed)) {
+                    if (in == null) throw new IllegalStateException("No data export endpoint");
+                    byte[] buf = new byte[65536];
+                    int r;
+                    while ((r = in.read(buf)) > 0) {
+                        out.write(buf, 0, r);
+                        total += r;
+                    }
+                    out.flush();
+                }
+                if (total < 22 || !AppData.hasZipMagic(tmpSeed)) {
+                    throw new IllegalStateException("Exported archive is empty or invalid");
+                }
+                Cloner.Options saved = loadAppOptions(pkg, null);
+                Cloner.bundleSeedIntoApk(this, files.get(0), tmpSeed, pkg, saved.v1SigningOnly);
+                final long backedUp = total;
+                runOnUiThread(() -> {
+                    safeDismiss(busy);
+                    if (!uiAlive()) return;
+                    Toast.makeText(this, "Backed up " + formatBytes(backedUp) + " into replacement APK", Toast.LENGTH_LONG).show();
+                    startActivityForResult(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)),
+                            REQ_REPLACE_UNINSTALL);
+                });
+            } catch (Throwable t) {
+                final String reason = t.getMessage() != null ? t.getMessage() : "unavailable";
+                runOnUiThread(() -> {
+                    safeDismiss(busy);
+                    if (!uiAlive()) return;
+                    new AlertDialog.Builder(this)
+                            .setTitle("Auto-Backup Unavailable")
+                            .setMessage("Could not export data from " + pkg + " (" + reason + ").\n\n"
+                                    + "Uninstalling without a backup will clear its internal app data. Continue?")
+                            .setPositiveButton("Uninstall & Install", (d, w) ->
+                                    startActivityForResult(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)),
+                                            REQ_REPLACE_UNINSTALL))
+                            .setNegativeButton("Cancel", (d, w) -> {
+                                pendingReplaceFiles = null;
+                                pendingReplacePkg = null;
+                                pendingReplaceExportFile = null;
+                            })
+                            .show();
+                });
+            } finally {
+                if (tmpSeed.exists()) tmpSeed.delete();
+            }
+        });
     }
 
     private void showReplaceSignerDialog(List<File> files, String pkg, File exportFile, boolean hasSeed) {
         pendingReplaceFiles = files;
         pendingReplacePkg = pkg;
         pendingReplaceExportFile = exportFile;
+        pendingBatchResignSets = null;
+        pendingBatchResignPkgs = null;
+        if (isInstalledOpenappccClone(pkg)) {
+            String msg = "This clone (" + pkg + ") was signed by an earlier openappcc build with a different key.\n\n"
+                    + "To upgrade IN-PLACE without uninstalling:\n"
+                    + "Tap 'Import Old APK / Key' and pick that older openappcc-release.apk (from Downloads or GitHub Actions artifacts) or its .p12 key. openappcc saves it permanently in your key ring and installs this update immediately.\n\n"
+                    + "Only use 'Backup & Replace' if the old APK/key is gone.";
+            new AlertDialog.Builder(this)
+                    .setTitle("Import Old Build Key (No Uninstall)")
+                    .setMessage(msg)
+                    .setPositiveButton("Import Old APK / Key", (d, w) -> launchImportCloneKeyPicker())
+                    .setNeutralButton("Backup & Replace", (d, w) -> backupAndReplaceOldClone(files, pkg, exportFile, hasSeed))
+                    .setNegativeButton("Cancel", (d, w) -> {
+                        pendingReplaceFiles = null;
+                        pendingReplacePkg = null;
+                        pendingReplaceExportFile = null;
+                    })
+                    .show();
+            return;
+        }
         String msg = "The new openappcc build for " + pkg + " is ready.\n\n"
                 + "Because the installed app is signed with a different key (other tool), "
                 + "Android requires a one-time uninstall before installing the openappcc replacement. "
@@ -2558,6 +2676,170 @@ public class MainActivity extends Activity {
                     pendingReplaceExportFile = null;
                 })
                 .show();
+    }
+
+    private void showBatchKeyImportDialog(List<List<File>> sets, List<String> pkgs) {
+        pendingBatchResignSets = sets;
+        pendingBatchResignPkgs = pkgs;
+        pendingReplaceFiles = null;
+        pendingReplacePkg = null;
+        pendingReplaceExportFile = null;
+        new AlertDialog.Builder(this)
+                .setTitle("Import Old Build Key (" + pkgs.size() + " clone(s))")
+                .setMessage(pkgs.size() + " clone upgrade(s) were signed by an earlier openappcc build with a different key.\n\n"
+                        + "Pick that older openappcc-release.apk or .p12 key once to re-sign and upgrade all " + pkgs.size()
+                        + " clone(s) IN-PLACE without uninstalling.")
+                .setPositiveButton("Import Old APK / Key", (d, w) -> launchImportCloneKeyPicker())
+                .setNegativeButton("Cancel", (d, w) -> {
+                    pendingBatchResignSets = null;
+                    pendingBatchResignPkgs = null;
+                })
+                .show();
+    }
+
+    private void handleCloneKeyImportResult(final File tmpKeyFile, String manualPass, String manualAlias) {
+        final AlertDialog busy = showBusyDialog("Importing Clone Key", "Reading signing key...");
+        worker.execute(() -> {
+            try {
+                final Cloner.ImportedKeyResult imp = Cloner.importCloneKey(this, tmpKeyFile, manualPass, manualAlias);
+                tmpKeyFile.delete();
+                final List<List<File>> batchSets = pendingBatchResignSets;
+                final List<String> batchPkgs = pendingBatchResignPkgs;
+                final List<File> singleFiles = pendingReplaceFiles;
+                final String singlePkg = pendingReplacePkg;
+                if (batchSets != null && batchPkgs != null && !batchPkgs.isEmpty()) {
+                    List<List<File>> matchedSets = new ArrayList<>();
+                    List<String> matchedPkgs = new ArrayList<>();
+                    List<List<File>> stillMissSets = new ArrayList<>();
+                    List<String> stillMissPkgs = new ArrayList<>();
+                    for (int i = 0; i < batchPkgs.size(); i++) {
+                        String p = batchPkgs.get(i);
+                        List<File> f = batchSets.get(i);
+                        if (Cloner.hasMatchingKeyForInstalledPackage(this, p)) {
+                            Cloner.Options po = loadAppOptions(p, null);
+                            Cloner.resignApksForPackage(this, f, p, po.v1SigningOnly);
+                            matchedSets.add(f);
+                            matchedPkgs.add(p);
+                        } else {
+                            stillMissSets.add(f);
+                            stillMissPkgs.add(p);
+                        }
+                    }
+                    runOnUiThread(() -> {
+                        safeDismiss(busy);
+                        if (!uiAlive()) return;
+                        refreshKeyRingInfo();
+                        if (!matchedPkgs.isEmpty()) {
+                            for (int i = 0; i < matchedPkgs.size(); i++) {
+                                installSet(matchedSets.get(i), matchedPkgs.get(i));
+                            }
+                            Toast.makeText(this, "Key matched " + matchedPkgs.size() + " clone(s)! Installing in-place...", Toast.LENGTH_LONG).show();
+                        }
+                        if (!stillMissPkgs.isEmpty()) {
+                            pendingBatchResignSets = stillMissSets;
+                            pendingBatchResignPkgs = stillMissPkgs;
+                            new AlertDialog.Builder(this)
+                                    .setTitle("Additional Key Needed")
+                                    .setMessage("Saved key " + imp.sha256Hex.substring(0, 12).toUpperCase(Locale.US)
+                                            + " (" + imp.totalKeys + " total).\n\n"
+                                            + stillMissPkgs.size() + " clone(s) still need another older APK/key.")
+                                    .setPositiveButton("Import Another", (d, w) -> launchImportCloneKeyPicker())
+                                    .setNegativeButton("Done", (d, w) -> {
+                                        pendingBatchResignSets = null;
+                                        pendingBatchResignPkgs = null;
+                                    })
+                                    .show();
+                        } else {
+                            pendingBatchResignSets = null;
+                            pendingBatchResignPkgs = null;
+                        }
+                    });
+                    return;
+                }
+                if (singleFiles != null && singlePkg != null) {
+                    boolean matches = Cloner.hasMatchingKeyForInstalledPackage(this, singlePkg);
+                    if (matches) {
+                        Cloner.Options po = loadAppOptions(singlePkg, null);
+                        Cloner.resignApksForPackage(this, singleFiles, singlePkg, po.v1SigningOnly);
+                    }
+                    runOnUiThread(() -> {
+                        safeDismiss(busy);
+                        if (!uiAlive()) return;
+                        refreshKeyRingInfo();
+                        if (matches) {
+                            pendingReplaceFiles = null;
+                            pendingReplacePkg = null;
+                            pendingReplaceExportFile = null;
+                            Toast.makeText(this, "Key matched! Installing in-place upgrade...", Toast.LENGTH_LONG).show();
+                            installSet(singleFiles, singlePkg);
+                        } else {
+                            new AlertDialog.Builder(this)
+                                    .setTitle("Key Saved — Different Signer")
+                                    .setMessage("Imported key " + imp.sha256Hex.substring(0, 12).toUpperCase(Locale.US)
+                                            + " (" + imp.totalKeys + " saved), but it does not match " + singlePkg
+                                            + "'s installed certificate.\n\nTry picking a different older openappcc-release.apk or .p12 key.")
+                                    .setPositiveButton("Pick Another", (d, w) -> launchImportCloneKeyPicker())
+                                    .setNegativeButton("Cancel", null)
+                                    .show();
+                        }
+                    });
+                    return;
+                }
+                runOnUiThread(() -> {
+                    safeDismiss(busy);
+                    if (!uiAlive()) return;
+                    refreshKeyRingInfo();
+                    Toast.makeText(this,
+                            (imp.alreadyPresent ? "Key already in ring: " : "Imported key: ")
+                                    + imp.sha256Hex.substring(0, 12).toUpperCase(Locale.US)
+                                    + " (" + imp.totalKeys + " saved)",
+                            Toast.LENGTH_LONG).show();
+                });
+            } catch (Cloner.KeyPasswordRequiredException needPw) {
+                runOnUiThread(() -> {
+                    safeDismiss(busy);
+                    if (!uiAlive()) {
+                        tmpKeyFile.delete();
+                        return;
+                    }
+                    LinearLayout box = new LinearLayout(this);
+                    box.setOrientation(LinearLayout.VERTICAL);
+                    int pad = dp(16);
+                    box.setPadding(pad, dp(8), pad, dp(4));
+                    EditText passEt = new EditText(this);
+                    passEt.setHint("Keystore password");
+                    passEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                    EditText aliasEt = new EditText(this);
+                    aliasEt.setHint("Key alias (optional, auto-detect)");
+                    aliasEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+                    box.addView(passEt);
+                    box.addView(aliasEt);
+                    new AlertDialog.Builder(this)
+                            .setTitle("Enter Keystore Password")
+                            .setMessage(needPw.getMessage())
+                            .setView(box)
+                            .setPositiveButton("Unlock & Import", (d, w) -> {
+                                String pw = passEt.getText() != null ? passEt.getText().toString() : "";
+                                String al = aliasEt.getText() != null ? aliasEt.getText().toString().trim() : "";
+                                handleCloneKeyImportResult(tmpKeyFile, pw, al.isEmpty() ? null : al);
+                            })
+                            .setNegativeButton("Cancel", (d, w) -> tmpKeyFile.delete())
+                            .setOnCancelListener(d -> tmpKeyFile.delete())
+                            .show();
+                });
+            } catch (Throwable t) {
+                tmpKeyFile.delete();
+                runOnUiThread(() -> {
+                    safeDismiss(busy);
+                    if (!uiAlive()) return;
+                    new AlertDialog.Builder(this)
+                            .setTitle("Key Import Failed")
+                            .setMessage(t.getMessage())
+                            .setPositiveButton("OK", null)
+                            .show();
+                });
+            }
+        });
     }
 
     private void startUpgradeForOtherTool(CloneRow cr, File preloadedSeed) {
@@ -3078,6 +3360,64 @@ public class MainActivity extends Activity {
                     });
                 }
             });
+            return;
+        }
+        if (requestCode == REQ_IMPORT_CLONE_KEY && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final Uri src = data.getData();
+            final AlertDialog busy = showBusyDialog("Copying File", "Reading selected APK or keystore...");
+            worker.execute(() -> {
+                File tmp = new File(getCacheDir(), "import_key_" + System.nanoTime() + ".bin");
+                try (InputStream in = getContentResolver().openInputStream(src);
+                     FileOutputStream fos = new FileOutputStream(tmp)) {
+                    if (in == null) throw new IllegalStateException("Cannot open selected file");
+                    byte[] buf = new byte[65536];
+                    int r;
+                    while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
+                    runOnUiThread(() -> {
+                        safeDismiss(busy);
+                        if (!uiAlive()) {
+                            tmp.delete();
+                            return;
+                        }
+                        handleCloneKeyImportResult(tmp, null, null);
+                    });
+                } catch (Throwable t) {
+                    tmp.delete();
+                    runOnUiThread(() -> {
+                        safeDismiss(busy);
+                        Toast.makeText(this, "Cannot read file: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                    });
+                }
+            });
+            return;
+        }
+        if (requestCode == REQ_EXPORT_CLONE_KEY) {
+            final char[] pw = pendingExportKeyPass;
+            pendingExportKeyPass = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && pw != null) {
+                final Uri dest = data.getData();
+                final AlertDialog busy = showBusyDialog("Exporting Clone Key", "Saving encrypted .p12 backup...");
+                worker.execute(() -> {
+                    try (OutputStream out = getContentResolver().openOutputStream(dest)) {
+                        if (out == null) throw new IllegalStateException("Cannot open export URI");
+                        String fp = Cloner.exportPrimaryKey(this, out, pw);
+                        out.flush();
+                        runOnUiThread(() -> {
+                            safeDismiss(busy);
+                            Toast.makeText(this, "Exported clone key (" + fp.toUpperCase(Locale.US) + ")", Toast.LENGTH_LONG).show();
+                        });
+                    } catch (Throwable t) {
+                        runOnUiThread(() -> {
+                            safeDismiss(busy);
+                            Toast.makeText(this, "Export key failed: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                        });
+                    } finally {
+                        Arrays.fill(pw, '\0');
+                    }
+                });
+            } else if (pw != null) {
+                Arrays.fill(pw, '\0');
+            }
             return;
         }
         if (requestCode == REQ_UNINSTALL) {
@@ -4094,6 +4434,8 @@ public class MainActivity extends Activity {
             int ok = 0;
             int done = 0;
             StringBuilder errors = new StringBuilder();
+            List<List<File>> mismatchedSets = new ArrayList<>();
+            List<String> mismatchedPkgs = new ArrayList<>();
             for (CloneRow cr : targets) {
                 if (cancelFlag.get()) break;
                 final int curDone = done;
@@ -4150,7 +4492,12 @@ public class MainActivity extends Activity {
                     }
                     ok++;
                     final String installedPkg = res.newPackage;
-                    runOnUiThread(() -> installSet(installFiles, installedPkg));
+                    if (hasDifferentInstalledSigner(installedPkg)) {
+                        mismatchedSets.add(installFiles);
+                        mismatchedPkgs.add(installedPkg);
+                    } else {
+                        runOnUiThread(() -> installSet(installFiles, installedPkg));
+                    }
                 } catch (Throwable t) {
                     errors.append(cr.label).append(" (").append(Cloner.Result.stage).append("): ")
                             .append(t.getMessage()).append('\n');
@@ -4177,8 +4524,12 @@ public class MainActivity extends Activity {
                     new AlertDialog.Builder(this)
                             .setTitle("Upgrade Finished (" + okCount + " ok" + (wasCanceled ? ", canceled" : "") + ")")
                             .setMessage(errText)
-                            .setPositiveButton("OK", null)
+                            .setPositiveButton("OK", (d, w) -> {
+                                if (!mismatchedPkgs.isEmpty()) showBatchKeyImportDialog(mismatchedSets, mismatchedPkgs);
+                            })
                             .show();
+                } else if (!mismatchedPkgs.isEmpty()) {
+                    showBatchKeyImportDialog(mismatchedSets, mismatchedPkgs);
                 } else {
                     Toast.makeText(this, "Staged " + okCount + " upgrade(s) for install", Toast.LENGTH_LONG).show();
                 }
