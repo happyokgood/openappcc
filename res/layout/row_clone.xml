@@ -12,11 +12,18 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <ImageView
-            android:id="@+id/cloneIcon"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:contentDescription="@string/app_icon" />
+        <FrameLayout
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:background="@drawable/bg_icon_frame"
+            android:padding="3dp">
+
+            <ImageView
+                android:id="@+id/cloneIcon"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:contentDescription="@string/app_icon" />
+        </FrameLayout>
 
         <LinearLayout
             android:layout_width="0dp"
@@ -80,7 +87,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
+                android:lineSpacingExtra="1dp"
                 android:maxLines="1"
+                android:paddingTop="2dp"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
 
@@ -89,7 +98,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
+                android:lineSpacingExtra="1dp"
                 android:maxLines="1"
+                android:paddingTop="1dp"
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
 
@@ -97,7 +108,7 @@
                 android:id="@+id/cloneKeyPill"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="5dp"
                 android:background="@drawable/bg_warn_pill"
                 android:contentDescription="Signing key change needed for in-place upgrade"
                 android:paddingStart="7dp"
@@ -114,8 +125,9 @@
                 android:id="@+id/cloneNote"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="4dp"
                 android:ellipsize="end"
+                android:lineSpacingExtra="1dp"
                 android:maxLines="2"
                 android:textColor="@color/note_fg"
                 android:textSize="11sp"

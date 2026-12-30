@@ -720,20 +720,6 @@ public final class Cloner {
         }
     }
 
-    private static KeyEntry loadKeyFromFiles(File p12File, File propFile) {
-        if (!p12File.isFile() || !propFile.isFile()) return null;
-        try {
-            byte[] p12Bytes = readFileBytes(p12File);
-            java.util.Properties props = new java.util.Properties();
-            try (FileInputStream fis = new FileInputStream(propFile)) {
-                props.load(fis);
-            }
-            return loadKeyEntry(p12Bytes, props.getProperty("alias", ""), props.getProperty("pass", ""));
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
     private static KeyEntry loadBundledKeyEntry(Context ctx) {
         if (SigningConfig.KS_PASS == null || SigningConfig.KS_PASS.isEmpty()) return null;
         try {

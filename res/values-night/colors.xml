@@ -4,7 +4,7 @@
     <color name="app_bar">#0F172A</color>
     <color name="accent">#38BDF8</color>
     <color name="accent_dark">#7DD3FC</color>
-    <color name="accent_soft">#0C4A6E</color>
+    <color name="accent_soft">#082F49</color>
     <color name="accent_btn">#0369A1</color>
     <color name="accent_btn_pressed">#075985</color>
     <color name="app_bar_muted">#94A3B8</color>
@@ -28,8 +28,14 @@
     <color name="warn_fg">#FCD34D</color>
     <color name="danger_bg">#7F1D1D</color>
     <color name="danger_fg">#FCA5A5</color>
-    <color name="pill_bg">#334155</color>
+    <color name="pill_bg">#283548</color>
     <color name="other_tool_pill">#64748B</color>
     <color name="top_btn_bg">#1E293B</color>
     <color name="top_btn_fg">#E2E8F0</color>
+    <color name="skeleton_bg">#273549</color>
+    <color name="skeleton_shimmer">#334155</color>
+    <color name="card_selected_bg">#132F4C</color>
+    <color name="card_selected_border">#38BDF8</color>
+    <color name="icon_frame_bg">#162032</color>
+    <color name="app_bar_divider">#1E293B</color>
 </resources>
