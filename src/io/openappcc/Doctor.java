@@ -175,6 +175,7 @@ public final class Doctor {
             int providers = 0, perms = 0;
             String cloneNum = null, cloneOrig = null;
             boolean hasGms = false;
+            boolean hasFcmPush = false;
             Set<String> extraProcesses = new LinkedHashSet<>();
             List<String> stack = new ArrayList<>();
             for (Axml.Node n : ax.nodes) {
@@ -210,6 +211,12 @@ public final class Doctor {
                         }
                     } else if ("permission".equals(n.name) && "manifest".equals(parent)) {
                         perms++;
+                    } else if ("action".equals(n.name)) {
+                        Axml.Attr k = Axml.attr(n, "name");
+                        if (k != null && ("com.google.android.c2dm.intent.RECEIVE".equals(k.raw)
+                                || "com.google.firebase.MESSAGING_EVENT".equals(k.raw))) {
+                            hasFcmPush = true;
+                        }
                     }
                 } else if (n.kind == Axml.END && !stack.isEmpty()) {
                     stack.remove(stack.size() - 1);
@@ -334,6 +341,9 @@ public final class Doctor {
             }
             if (hasGms) {
                 findings.add("[TIP] GMS/Firebase detected - suggest Standalone mode if sign-in or push conflicts occur");
+            }
+            if (hasFcmPush) {
+                findings.add("[TIP] FCM push detected - Firebase keys restricted to original package/SHA-1 cannot push in clones; keep Standalone OFF, allow Notifications, and set Battery to Unrestricted for apps with built-in background push services");
             }
             if (!extraProcesses.isEmpty()) {
                 findings.add("[TIP] Multi-process components (" + extraProcesses.size() + " process(es)) - consider Single-Process mode if IPC conflicts occur");

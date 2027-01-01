@@ -1959,6 +1959,7 @@ public final class Cloner {
     }
 
     static void forceRebase(Axml ax, String newPkg, List<String> warnings, List<String[]> pairs) {
+        Map<String, String> permRenames = new LinkedHashMap<>();
         ArrayDeque<String> stack = new ArrayDeque<>();
         for (Axml.Node n : ax.nodes) {
             if (n.kind == Axml.START) {
@@ -1991,15 +1992,45 @@ public final class Cloner {
                     for (Axml.Attr a : n.attrs) {
                         if (!"name".equals(a.name) || a.raw == null) continue;
                         if (a.raw.startsWith("android.") || a.raw.startsWith(newPkg + ".")) continue;
-                        String next = newPkg + "." + a.raw;
-                        warnings.add("permission renamed: " + a.raw + " -> " + next);
-                        pairs.add(new String[]{a.raw, next});
+                        String oldName = a.raw;
+                        String next = newPkg + "." + oldName;
+                        warnings.add("permission renamed: " + oldName + " -> " + next);
+                        pairs.add(new String[]{oldName, next});
+                        permRenames.put(oldName, next);
                         a.raw = next;
                         a.data = 0;
                     }
                 }
             } else if (n.kind == Axml.END && !stack.isEmpty()) {
                 stack.pop();
+            }
+        }
+        if (permRenames.isEmpty()) return;
+        int queriesDepth = 0;
+        for (Axml.Node n : ax.nodes) {
+            if (n.kind == Axml.START) {
+                if ("queries".equals(n.name)) {
+                    queriesDepth++;
+                    continue;
+                }
+                if (queriesDepth > 0 || n.name == null) continue;
+                boolean isUsesPerm = "uses-permission".equals(n.name) || "uses-permission-sdk-23".equals(n.name);
+                for (Axml.Attr a : n.attrs) {
+                    if (a.type != 0x03 || a.raw == null) continue;
+                    boolean match = (isUsesPerm && "name".equals(a.name))
+                            || (!isUsesPerm && ("permission".equals(a.name)
+                            || "readPermission".equals(a.name)
+                            || "writePermission".equals(a.name)
+                            || "permissionGroup".equals(a.name)));
+                    if (!match) continue;
+                    String mapped = permRenames.get(a.raw);
+                    if (mapped != null && !mapped.equals(a.raw)) {
+                        a.raw = mapped;
+                        a.data = 0;
+                    }
+                }
+            } else if (n.kind == Axml.END && "queries".equals(n.name) && queriesDepth > 0) {
+                queriesDepth--;
             }
         }
     }
@@ -2127,7 +2158,8 @@ public final class Cloner {
         if (drop == null || drop.isEmpty()) return;
         List<Axml.Node> toRemove = new ArrayList<>();
         for (Axml.Node n : ax.nodes) {
-            if (n.kind == Axml.START && "uses-permission".equals(n.name)) {
+            if (n.kind == Axml.START
+                    && ("uses-permission".equals(n.name) || "uses-permission-sdk-23".equals(n.name))) {
                 Axml.Attr nm = Axml.attr(n, "name");
                 if (nm != null && nm.raw != null && drop.contains(nm.raw)) {
                     toRemove.add(n);
@@ -2164,9 +2196,7 @@ public final class Cloner {
             if ("provider".equals(n.name)) {
                 Axml.Attr a = Axml.attr(n, "name");
                 if (a != null && "com.google.firebase.provider.FirebaseInitProvider".equals(a.raw)) {
-                    // shortcut: redirect init provider to base class to prevent startup crash, upgrade to full tag removal if manifest schema enforces
-                    a.raw = "android.content.ContentProvider";
-                    a.data = 0;
+                    Axml.setBool(n, "enabled", false);
                 }
             } else if ("meta-data".equals(n.name)) {
                 Axml.Attr a = Axml.attr(n, "name");
@@ -2178,12 +2208,43 @@ public final class Cloner {
         }
     }
 
+    static void ensureUsesPermission(Axml ax, String permName) {
+        if (permName == null || permName.isEmpty()) return;
+        int manifestIdx = -1;
+        for (int i = 0; i < ax.nodes.size(); i++) {
+            Axml.Node n = ax.nodes.get(i);
+            if (n.kind != Axml.START) continue;
+            if ("manifest".equals(n.name) && manifestIdx < 0) {
+                manifestIdx = i;
+            } else if ("uses-permission".equals(n.name) || "uses-permission-sdk-23".equals(n.name)) {
+                Axml.Attr a = Axml.attr(n, "name");
+                if (a != null && permName.equals(a.raw)) return;
+            }
+        }
+        if (manifestIdx < 0) return;
+        Axml.Node start = new Axml.Node();
+        start.kind = Axml.START;
+        start.line = 1;
+        start.name = "uses-permission";
+        Axml.setAttr(start, "name", permName);
+        Axml.Node end = new Axml.Node();
+        end.kind = Axml.END;
+        end.line = 1;
+        end.name = "uses-permission";
+        ax.nodes.add(manifestIdx + 1, end);
+        ax.nodes.add(manifestIdx + 1, start);
+    }
+
     static void disableReceivers(Axml ax, boolean autostart, boolean widgets) {
         if (!autostart && !widgets) return;
         Set<String> bootActions = new HashSet<>(Arrays.asList(
                 "android.intent.action.BOOT_COMPLETED",
                 "android.intent.action.LOCKED_BOOT_COMPLETED",
                 "android.intent.action.QUICKBOOT_POWERON"
+        ));
+        Set<String> pushActions = new HashSet<>(Arrays.asList(
+                "com.google.android.c2dm.intent.RECEIVE",
+                "com.google.firebase.MESSAGING_EVENT"
         ));
         ArrayDeque<Axml.Node> rxStack = new ArrayDeque<>();
         ArrayDeque<Set<String>> actStack = new ArrayDeque<>();
@@ -2197,6 +2258,7 @@ public final class Cloner {
             } else if (n.kind == Axml.END && "receiver".equals(n.name) && !rxStack.isEmpty()) {
                 Axml.Node rx = rxStack.pop();
                 Set<String> actions = actStack.pop();
+                if (!Collections.disjoint(actions, pushActions)) continue;
                 boolean boot = autostart && !Collections.disjoint(actions, bootActions);
                 boolean wid = widgets && actions.contains("android.appwidget.action.APPWIDGET_UPDATE");
                 if (boot || wid) Axml.setBool(rx, "enabled", false);
@@ -2687,40 +2749,7 @@ public final class Cloner {
     }
 
     static boolean needsBootstrapHook(Options opts) {
-        return opts != null && !opts.isSplit && (
-                opts.spoofSignature
-                || opts.spoofAndroidId
-                || opts.seedDataFile != null
-                || (opts.managerCertSha256 != null && !opts.managerCertSha256.isEmpty())
-                || (opts.screenshotMode != null && !opts.screenshotMode.isEmpty())
-                || (opts.customLocale != null && !opts.customLocale.isEmpty())
-                || (opts.customModel != null && !opts.customModel.isEmpty())
-                || opts.keepScreenOn
-                || opts.immersiveMode
-                || opts.clearCacheOnExit
-                || opts.webViewDebug
-                || (opts.jvmProxy != null && !opts.jvmProxy.trim().isEmpty())
-                || (opts.buildProps != null && !opts.buildProps.trim().isEmpty())
-                || opts.forceCloseOnExit
-                || (opts.lockPinHash != null && !opts.lockPinHash.trim().isEmpty())
-                || opts.biometricLock
-                || opts.exposeDocumentsProvider
-                || opts.confirmExit
-                || (opts.statusBarColor != null && !opts.statusBarColor.trim().isEmpty())
-                || (opts.navBarColor != null && !opts.navBarColor.trim().isEmpty())
-                || (opts.screenBrightness >= 1 && opts.screenBrightness <= 100)
-                || (opts.fontScalePct != 100 && opts.fontScalePct >= 75 && opts.fontScalePct <= 150)
-                || (opts.welcomeMessage != null && !opts.welcomeMessage.trim().isEmpty())
-                || (opts.customUserAgent != null && !opts.customUserAgent.trim().isEmpty())
-                || (opts.expiryDate != null && !opts.expiryDate.trim().isEmpty())
-                || opts.incognitoKeyboard
-                || opts.minimizeOnBack
-                || opts.exitTimerMinutes > 0
-                || opts.muteNotifications
-                || opts.ignoreCrashes
-                || opts.disableStrictMode
-                || opts.clipboardTimeoutSec > 0
-        );
+        return opts != null && !opts.isSplit;
     }
 
     static String randomAndroidIdHex() {
@@ -2883,6 +2912,7 @@ public final class Cloner {
                     hasSeedData = true;
                 }
                 if (needsBootstrapHook(opts) && opts.hookDex != null) {
+                    hookReady = true;
                     if (opts.spoofSignature) {
                         String sigB64 = savedOrigSig != null ? savedOrigSig : extractOriginalCertBase64(srcApk);
                         if (sigB64 != null) {
@@ -3074,6 +3104,9 @@ public final class Cloner {
                     result.targetSdkTo = effectiveSdk;
                 }
                 if (effectiveSdk >= 31) addExportedForFilters(ax);
+                if (effectiveSdk >= 33 && !opts.stripNotifications && !opts.muteNotifications) {
+                    ensureUsesPermission(ax, "android.permission.POST_NOTIFICATIONS");
+                }
                 if (opts.standalone) neutralizeCloudInit(ax);
                 disableReceivers(ax, opts.noAutostart, opts.noWidgets);
                 if (opts.rotationLock != null) {

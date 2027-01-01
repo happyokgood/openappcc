@@ -107,11 +107,14 @@ public final class BootstrapProvider extends ContentProvider {
     private static final Object SEED_LOCK = new Object();
     private static final AtomicBoolean sWelcomeShown = new AtomicBoolean(false);
     private static final AtomicBoolean sExitTimerScheduled = new AtomicBoolean(false);
+    private static final AtomicBoolean sNotifPermRequested = new AtomicBoolean(false);
     private static final AtomicInteger sMainCrashCount = new AtomicInteger(0);
 
     private static volatile Thread.UncaughtExceptionHandler sCrashWrapper;
     private static volatile boolean sIgnoreCrashes;
     private static volatile Object sRealPm;
+    private static volatile Object sRealNm;
+    private static volatile Object sRealAm;
     private static volatile Signature[] sOrigSig;
     private static volatile String sManagerCert;
     private static volatile String sOrigPkg;
@@ -329,8 +332,16 @@ public final class BootstrapProvider extends ContentProvider {
             muteNotifs = getMetaBool(meta, "io.openappcc.MUTE_NOTIFS");
             if (muteNotifs) {
                 muteNotifications(ctx);
+            } else if (origPkg != null && !origPkg.isEmpty() && !origPkg.equals(clonedPkg)) {
+                installNotificationHook(ctx, clonedPkg, origPkg);
             }
         } catch (Throwable ignored) {
+        }
+        if (!muteNotifs && origPkg != null && !origPkg.isEmpty() && !origPkg.equals(clonedPkg)) {
+            try {
+                installForegroundNotificationHook(ctx, clonedPkg, origPkg);
+            } catch (Throwable ignored) {
+            }
         }
 
         try {
@@ -1121,6 +1132,464 @@ public final class BootstrapProvider extends ContentProvider {
         }
     }
 
+    private static Uri rebasePkgUri(Uri uri, String origPkg, String clonedPkg) {
+        if (uri == null || origPkg == null || clonedPkg == null || origPkg.equals(clonedPkg)) return null;
+        String scheme = uri.getScheme();
+        if (!"android.resource".equals(scheme) && !"content".equals(scheme)) return null;
+        String auth = uri.getEncodedAuthority();
+        String newAuth = null;
+        if (auth != null && !auth.isEmpty()) {
+            if (auth.equals(origPkg)) {
+                newAuth = clonedPkg;
+            } else if (auth.startsWith(origPkg + ".")) {
+                newAuth = clonedPkg + auth.substring(origPkg.length());
+            }
+        }
+        String path = uri.getEncodedPath();
+        String newPath = null;
+        if ("android.resource".equals(scheme) && path != null && path.startsWith("/" + origPkg + ":")) {
+            newPath = "/" + clonedPkg + path.substring(origPkg.length() + 1);
+        }
+        if (newAuth == null && newPath == null) return null;
+        Uri.Builder b = uri.buildUpon();
+        if (newAuth != null) b.encodedAuthority(newAuth);
+        if (newPath != null) b.encodedPath(newPath);
+        return b.build();
+    }
+
+    private static void setFieldQuiet(Class<?> cls, Object target, String fieldName, Object val) {
+        if (cls == null || target == null || fieldName == null) return;
+        try {
+            Field f = cls.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            f.set(target, val);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static android.graphics.drawable.Icon rebaseIcon(
+            android.graphics.drawable.Icon ic, String origPkg, String clonedPkg) {
+        if (Build.VERSION.SDK_INT < 28 || ic == null || origPkg == null || clonedPkg == null) return null;
+        if (origPkg.equals(clonedPkg)) return null;
+        try {
+            int type = ic.getType();
+            android.graphics.drawable.Icon out = null;
+            if (type == android.graphics.drawable.Icon.TYPE_RESOURCE) {
+                if (origPkg.equals(ic.getResPackage())) {
+                    int resId = ic.getResId();
+                    if (resId != 0) {
+                        out = android.graphics.drawable.Icon.createWithResource(clonedPkg, resId);
+                    }
+                }
+            } else if (type == android.graphics.drawable.Icon.TYPE_URI) {
+                Uri rebased = rebasePkgUri(ic.getUri(), origPkg, clonedPkg);
+                if (rebased != null) {
+                    out = android.graphics.drawable.Icon.createWithContentUri(rebased);
+                }
+            } else if (Build.VERSION.SDK_INT >= 30
+                    && type == android.graphics.drawable.Icon.TYPE_URI_ADAPTIVE_BITMAP) {
+                Uri rebased = rebasePkgUri(ic.getUri(), origPkg, clonedPkg);
+                if (rebased != null) {
+                    out = android.graphics.drawable.Icon.createWithAdaptiveBitmapContentUri(rebased);
+                }
+            }
+            if (out != null) {
+                try {
+                    Field tintListField = android.graphics.drawable.Icon.class.getDeclaredField("mTintList");
+                    tintListField.setAccessible(true);
+                    Object tintList = tintListField.get(ic);
+                    if (tintList instanceof android.content.res.ColorStateList) {
+                        out.setTintList((android.content.res.ColorStateList) tintList);
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Field tintModeField = android.graphics.drawable.Icon.class.getDeclaredField("mTintMode");
+                    tintModeField.setAccessible(true);
+                    Object tintMode = tintModeField.get(ic);
+                    if (tintMode instanceof android.graphics.PorterDuff.Mode) {
+                        out.setTintMode((android.graphics.PorterDuff.Mode) tintMode);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void patchRemoteViewsObj(
+            android.widget.RemoteViews rv, ApplicationInfo clonedAi, String origPkg) {
+        if (rv == null || clonedAi == null || origPkg == null) return;
+        try {
+            if (origPkg.equals(rv.getPackage())) {
+                setFieldQuiet(android.widget.RemoteViews.class, rv, "mApplication", clonedAi);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static android.app.Notification patchNotificationObj(
+            android.app.Notification n, Context appCtx, String origPkg, String clonedPkg, int depth) {
+        if (n == null || origPkg == null || clonedPkg == null || origPkg.equals(clonedPkg)) return n;
+        android.app.Notification cur = n;
+        try {
+            if (cur.sound != null) {
+                Uri rebased = rebasePkgUri(cur.sound, origPkg, clonedPkg);
+                if (rebased != null) cur.sound = rebased;
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                android.graphics.drawable.Icon small = cur.getSmallIcon();
+                android.graphics.drawable.Icon newSmall = rebaseIcon(small, origPkg, clonedPkg);
+                if (newSmall != null) {
+                    setFieldQuiet(android.app.Notification.class, cur, "mSmallIcon", newSmall);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                android.graphics.drawable.Icon large = cur.getLargeIcon();
+                android.graphics.drawable.Icon newLarge = rebaseIcon(large, origPkg, clonedPkg);
+                if (newLarge != null) {
+                    setFieldQuiet(android.app.Notification.class, cur, "mLargeIcon", newLarge);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                android.graphics.drawable.Icon checkSmall = cur.getSmallIcon();
+                boolean stillOrig = checkSmall != null
+                        && checkSmall.getType() == android.graphics.drawable.Icon.TYPE_RESOURCE
+                        && origPkg.equals(checkSmall.getResPackage());
+                if (stillOrig && appCtx != null) {
+                    android.graphics.drawable.Icon rebuiltSmall = rebaseIcon(checkSmall, origPkg, clonedPkg);
+                    if (rebuiltSmall != null) {
+                        android.app.Notification.Builder b =
+                                android.app.Notification.Builder.recoverBuilder(appCtx, cur);
+                        b.setSmallIcon(rebuiltSmall);
+                        android.graphics.drawable.Icon large = cur.getLargeIcon();
+                        android.graphics.drawable.Icon rebuiltLarge = rebaseIcon(large, origPkg, clonedPkg);
+                        if (rebuiltLarge != null) {
+                            b.setLargeIcon(rebuiltLarge);
+                        }
+                        cur = b.build();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        try {
+            if (cur.actions != null && Build.VERSION.SDK_INT >= 28) {
+                for (android.app.Notification.Action act : cur.actions) {
+                    if (act == null) continue;
+                    try {
+                        android.graphics.drawable.Icon ai = act.getIcon();
+                        android.graphics.drawable.Icon newAi = rebaseIcon(ai, origPkg, clonedPkg);
+                        if (newAi != null) {
+                            setFieldQuiet(android.app.Notification.Action.class, act, "mIcon", newAi);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        ApplicationInfo clonedAi = null;
+        try {
+            clonedAi = appCtx != null ? appCtx.getApplicationInfo() : null;
+        } catch (Throwable ignored) {
+        }
+        if (clonedAi != null) {
+            patchRemoteViewsObj(cur.contentView, clonedAi, origPkg);
+            patchRemoteViewsObj(cur.bigContentView, clonedAi, origPkg);
+            patchRemoteViewsObj(cur.headsUpContentView, clonedAi, origPkg);
+            patchRemoteViewsObj(cur.tickerView, clonedAi, origPkg);
+        }
+
+        try {
+            if (cur.extras != null) {
+                if (clonedAi != null) {
+                    try {
+                        Object infoObj = cur.extras.getParcelable("android.appInfo");
+                        if (infoObj instanceof ApplicationInfo
+                                && origPkg.equals(((ApplicationInfo) infoObj).packageName)) {
+                            cur.extras.putParcelable("android.appInfo", clonedAi);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= 28) {
+                    for (String key : new String[]{"android.largeIcon.big", "android.pictureIcon"}) {
+                        try {
+                            Object val = cur.extras.getParcelable(key);
+                            if (val instanceof android.graphics.drawable.Icon) {
+                                android.graphics.drawable.Icon rebased =
+                                        rebaseIcon((android.graphics.drawable.Icon) val, origPkg, clonedPkg);
+                                if (rebased != null) {
+                                    cur.extras.putParcelable(key, rebased);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    for (String key : new String[]{"android.messagingUser", "android.callPerson"}) {
+                        try {
+                            Object val = cur.extras.getParcelable(key);
+                            if (val instanceof android.app.Person) {
+                                android.app.Person p = (android.app.Person) val;
+                                android.graphics.drawable.Icon rebased =
+                                        rebaseIcon(p.getIcon(), origPkg, clonedPkg);
+                                if (rebased != null) {
+                                    cur.extras.putParcelable(key, p.toBuilder().setIcon(rebased).build());
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.app.Notification.BubbleMetadata bm = cur.getBubbleMetadata();
+                if (bm != null) {
+                    android.graphics.drawable.Icon bi = bm.getIcon();
+                    android.graphics.drawable.Icon newBi = rebaseIcon(bi, origPkg, clonedPkg);
+                    if (newBi != null) {
+                        setFieldQuiet(android.app.Notification.BubbleMetadata.class, bm, "mIcon", newBi);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (depth < 1) {
+            try {
+                if (cur.publicVersion != null) {
+                    cur.publicVersion = patchNotificationObj(
+                            cur.publicVersion, appCtx, origPkg, clonedPkg, depth + 1);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        return cur;
+    }
+
+    private static void patchNotificationChannelObj(Object obj, String origPkg, String clonedPkg) {
+        if (Build.VERSION.SDK_INT < 26 || obj == null) return;
+        if (!(obj instanceof NotificationChannel)) return;
+        try {
+            NotificationChannel ch = (NotificationChannel) obj;
+            Uri s = ch.getSound();
+            if (s != null) {
+                Uri rebased = rebasePkgUri(s, origPkg, clonedPkg);
+                if (rebased != null) {
+                    ch.setSound(rebased, ch.getAudioAttributes());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isPkgArgPosition(String methodName, Object[] args, int i) {
+        if (methodName == null || args == null) return false;
+        if (i == 0) return true;
+        if (i == 1 && methodName.endsWith("WithTag") && args.length >= 5 && (args[3] instanceof Integer)) {
+            return true;
+        }
+        return i == 2 && (args[0] instanceof String) && (args[1] instanceof Integer)
+                && !methodName.endsWith("WithTag");
+    }
+
+    private static void installNotificationHook(Context ctx, String clonedPkg, String origPkg) {
+        try {
+            Method getSvc = NotificationManager.class.getDeclaredMethod("getService");
+            getSvc.setAccessible(true);
+            getSvc.invoke(null);
+            Field sSvcField = NotificationManager.class.getDeclaredField("sService");
+            sSvcField.setAccessible(true);
+            Object realNm = sSvcField.get(null);
+            if (realNm == null || Proxy.isProxyClass(realNm.getClass())) return;
+            sRealNm = realNm;
+            Context appCtx = ctx != null && ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            Class<?> iNmClass = Class.forName("android.app.INotificationManager");
+            Object proxy = Proxy.newProxyInstance(
+                    iNmClass.getClassLoader(),
+                    new Class<?>[]{iNmClass},
+                    new NmHandler(realNm, appCtx, clonedPkg, origPkg));
+            sSvcField.set(null, proxy);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final class NmHandler implements InvocationHandler {
+        private final Object real;
+        private final Context appCtx;
+        private final String clonedPkg;
+        private final String origPkg;
+
+        NmHandler(Object real, Context appCtx, String clonedPkg, String origPkg) {
+            this.real = real;
+            this.appCtx = appCtx;
+            this.clonedPkg = clonedPkg;
+            this.origPkg = origPkg;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            Object[] callArgs = args;
+            try {
+                if (args != null && args.length > 0) {
+                    String mName = method.getName();
+                    for (int i = 0; i < args.length; i++) {
+                        Object a = args[i];
+                        if (a instanceof String && origPkg.equals(a) && isPkgArgPosition(mName, args, i)) {
+                            if (callArgs == args) callArgs = args.clone();
+                            callArgs[i] = clonedPkg;
+                        } else if (a instanceof android.app.Notification) {
+                            android.app.Notification origN = (android.app.Notification) a;
+                            android.app.Notification patched =
+                                    patchNotificationObj(origN, appCtx, origPkg, clonedPkg, 0);
+                            if (patched != origN) {
+                                if (callArgs == args) callArgs = args.clone();
+                                callArgs[i] = patched;
+                            }
+                        } else if (Build.VERSION.SDK_INT >= 26 && a instanceof NotificationChannel) {
+                            patchNotificationChannelObj(a, origPkg, clonedPkg);
+                        } else if (Build.VERSION.SDK_INT >= 26 && a instanceof List) {
+                            for (Object item : (List<?>) a) {
+                                patchNotificationChannelObj(item, origPkg, clonedPkg);
+                            }
+                        } else if (Build.VERSION.SDK_INT >= 26 && a != null
+                                && "android.content.pm.ParceledListSlice".equals(a.getClass().getName())) {
+                            try {
+                                Object list = a.getClass().getMethod("getList").invoke(a);
+                                if (list instanceof List) {
+                                    for (Object item : (List<?>) list) {
+                                        patchNotificationChannelObj(item, origPkg, clonedPkg);
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                return method.invoke(real, callArgs);
+            } catch (InvocationTargetException ite) {
+                Throwable cause = ite.getTargetException();
+                throw cause != null ? cause : ite;
+            }
+        }
+    }
+
+    private static void installForegroundNotificationHook(Context ctx, String clonedPkg, String origPkg) {
+        try {
+            Class<?> amClass = Class.forName("android.app.ActivityManager");
+            Field singletonField = amClass.getDeclaredField("IActivityManagerSingleton");
+            singletonField.setAccessible(true);
+            Object singleton = singletonField.get(null);
+            if (singleton == null) return;
+            Method getMethod = singleton.getClass().getMethod("get");
+            Object realAm = getMethod.invoke(singleton);
+            if (realAm == null || Proxy.isProxyClass(realAm.getClass())) return;
+            Field instField = null;
+            for (Class<?> c = singleton.getClass(); c != null; c = c.getSuperclass()) {
+                try {
+                    instField = c.getDeclaredField("mInstance");
+                    break;
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+            if (instField == null) return;
+            instField.setAccessible(true);
+            sRealAm = realAm;
+            Context appCtx = ctx != null && ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            Class<?> iAmClass = Class.forName("android.app.IActivityManager");
+            Object proxy = Proxy.newProxyInstance(
+                    iAmClass.getClassLoader(),
+                    new Class<?>[]{iAmClass},
+                    new AmFgHandler(realAm, appCtx, clonedPkg, origPkg));
+            instField.set(singleton, proxy);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final class AmFgHandler implements InvocationHandler {
+        private final Object real;
+        private final Context appCtx;
+        private final String clonedPkg;
+        private final String origPkg;
+
+        AmFgHandler(Object real, Context appCtx, String clonedPkg, String origPkg) {
+            this.real = real;
+            this.appCtx = appCtx;
+            this.clonedPkg = clonedPkg;
+            this.origPkg = origPkg;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            Object[] callArgs = args;
+            try {
+                if ("setServiceForeground".equals(method.getName()) && args != null && args.length > 0) {
+                    for (int i = 0; i < args.length; i++) {
+                        if (args[i] instanceof android.app.Notification) {
+                            android.app.Notification origN = (android.app.Notification) args[i];
+                            android.app.Notification patched =
+                                    patchNotificationObj(origN, appCtx, origPkg, clonedPkg, 0);
+                            if (patched != origN) {
+                                if (callArgs == args) callArgs = args.clone();
+                                callArgs[i] = patched;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                return method.invoke(real, callArgs);
+            } catch (InvocationTargetException ite) {
+                Throwable cause = ite.getTargetException();
+                throw cause != null ? cause : ite;
+            }
+        }
+    }
+
+    private static void maybeRequestNotificationPermission(Activity a, String clonedPkg) {
+        if (Build.VERSION.SDK_INT < 33 || a == null || a.isFinishing()) return;
+        if (!sNotifPermRequested.compareAndSet(false, true)) return;
+        try {
+            if (a.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            PackageInfo pi = a.getPackageManager().getPackageInfo(clonedPkg, PackageManager.GET_PERMISSIONS);
+            if (pi == null || pi.requestedPermissions == null) return;
+            boolean declared = false;
+            for (String p : pi.requestedPermissions) {
+                if ("android.permission.POST_NOTIFICATIONS".equals(p)) {
+                    declared = true;
+                    break;
+                }
+            }
+            if (declared) {
+                a.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x4F4E);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void scheduleExitTimerOnce(int minutes) {
         if (minutes <= 0) return;
         if (!sExitTimerScheduled.compareAndSet(false, true)) return;
@@ -1631,6 +2100,8 @@ public final class BootstrapProvider extends ContentProvider {
                         } else {
                             showPinGate(a, lockPinHash, unlocked, gateShowing);
                         }
+                    } else if (!muteNotifs && !a.isFinishing() && (!needsLock || unlocked[0])) {
+                        maybeRequestNotificationPermission(a, clonedPkg);
                     }
                 } catch (Throwable ignored) {
                     gateShowing[0] = false;

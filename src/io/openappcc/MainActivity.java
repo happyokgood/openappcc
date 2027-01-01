@@ -573,7 +573,7 @@ public class MainActivity extends Activity {
     }
 
     private void setupSettings() {
-        String ver = "1.8.0";
+        String ver = "1.8.1";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) ver = pi.versionName;
@@ -3710,6 +3710,48 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void showCloneNotificationGuide(CloneRow cr) {
+        Cloner.Options saved = loadAppOptions(cr.pkg, cr.origPkg);
+        List<String> blockers = new ArrayList<>();
+        if (saved.muteNotifications) blockers.add("Mute Notifications");
+        if (saved.stripNotifications) blockers.add("Strip Notifications (POST_NOTIFICATIONS)");
+        if (saved.standalone) blockers.add("Standalone Mode (disables Firebase/GMS)");
+        if (saved.noAutostart) blockers.add("Disable Boot Autostart");
+
+        StringBuilder msg = new StringBuilder();
+        if (!blockers.isEmpty()) {
+            msg.append("Active clone options affecting push/notifications:\n");
+            for (String b : blockers) msg.append("\u2022 ").append(b).append('\n');
+            msg.append("Turn these OFF in Edit \u2192 Upgrade & Install if you want notifications.\n\n");
+        } else {
+            msg.append("No clone options are blocking notifications in saved settings.\n\n");
+        }
+        msg.append("Required Android settings:\n")
+                .append("1. Enable Notifications for ").append(cr.label).append(".\n")
+                .append("2. Set Battery to Unrestricted so Android/OEM Doze doesn't stop background push services.\n\n")
+                .append("Note: Rebuilt clones auto-rebase notification icons/sounds and prompt for Android 13+ notification permission. ")
+                .append("Apps relying strictly on Google FCM with API keys locked to the original package/SHA-1 cannot receive FCM pushes in a renamed clone without root/microG.");
+
+        new AlertDialog.Builder(MainActivity.this)
+                .setTitle("Notifications & Push: " + cr.label)
+                .setMessage(msg.toString())
+                .setPositiveButton("Notification Settings", (d, w) -> {
+                    try {
+                        Intent i = new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, cr.pkg);
+                        startActivity(i);
+                    } catch (Throwable ignored) {
+                        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + cr.pkg)));
+                    }
+                })
+                .setNeutralButton("Battery & App Info", (d, w) ->
+                        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + cr.pkg))))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
     private void showCloneCrashLog(CloneRow cr) {
         AlertDialog busy = showBusyDialog("Crash Log", "Reading logs for " + cr.label + "\u2026");
         worker.execute(() -> {
@@ -5287,9 +5329,10 @@ public class MainActivity extends Activity {
                 PopupMenu menu = new PopupMenu(MainActivity.this, v);
                 menu.getMenu().add(0, 1, 0, cr.isOtherTool ? "Migrate Data" : "Data (Export / Import)");
                 if (!cr.isOtherTool) menu.getMenu().add(0, 2, 1, "Crash Log");
-                menu.getMenu().add(0, 3, 2, "APK Doctor");
-                if (!hasVersionUpdate) menu.getMenu().add(0, 5, 3, "Update from APK\u2026");
-                menu.getMenu().add(0, 4, 4, "Uninstall");
+                if (!cr.isOtherTool) menu.getMenu().add(0, 6, 2, "Notifications & Push");
+                menu.getMenu().add(0, 3, 3, "APK Doctor");
+                if (!hasVersionUpdate) menu.getMenu().add(0, 5, 4, "Update from APK\u2026");
+                menu.getMenu().add(0, 4, 5, "Uninstall");
                 menu.setOnMenuItemClickListener(item -> {
                     int id = item.getItemId();
                     if (id == 1) {
@@ -5297,6 +5340,8 @@ public class MainActivity extends Activity {
                         else showDataDialog(cr);
                     } else if (id == 2) {
                         showCloneCrashLog(cr);
+                    } else if (id == 6) {
+                        showCloneNotificationGuide(cr);
                     } else if (id == 3) {
                         showDoctorDialog(cr.label, new File(cr.sourceDir), cr.splitDirs);
                     } else if (id == 5) {
