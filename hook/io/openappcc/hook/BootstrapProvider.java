@@ -3290,7 +3290,8 @@ public final class BootstrapProvider extends ContentProvider {
                 if (biometricLock && !hasPin) {
                     eqBtn.setOnLongClickListener(v -> {
                         if (dlgRef[0] != null) dlgRef[0].dismiss();
-                        showBiometricGate(act, pinHash, null, null, unlocked, gateShowing);
+                        showBiometricGate(act, sClonedPkg != null ? sClonedPkg : act.getPackageName(),
+                                pinHash, null, null, false, unlocked, gateShowing);
                         return true;
                     });
                 }
