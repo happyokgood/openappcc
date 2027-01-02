@@ -18,6 +18,7 @@
     <color name="update_pill_fg">#6EE7B7</color>
     <color name="note_fg">#CBD5E1</color>
     <color name="border">#334155</color>
+    <color name="divider">#334155</color>
     <color name="border_input">#475569</color>
     <color name="text_primary">#F1F5F9</color>
     <color name="text_secondary">#94A3B8</color>

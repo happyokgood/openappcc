@@ -4,8 +4,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -99,6 +102,50 @@ public final class Doctor {
         return new boolean[]{v2, v3};
     }
 
+    private static final String[] FIREBASE_CONFIG_KEYS = {
+            "google_api_key", "google_app_id", "gcm_defaultSenderId", "project_id"
+    };
+
+    private static Set<String> findResourceKeyNames(byte[] arsc, String[] targets) {
+        Set<String> found = new LinkedHashSet<>();
+        if (arsc == null || arsc.length < 12 || targets == null || targets.length == 0) return found;
+        Set<String> want = new LinkedHashSet<>(Arrays.asList(targets));
+        try {
+            ByteBuffer b = ByteBuffer.wrap(arsc).order(ByteOrder.LITTLE_ENDIAN);
+            if ((b.getShort(0) & 0xffff) != 0x0002) return found;
+            int total = b.getInt(4);
+            if (total < 12 || total > arsc.length) total = arsc.length;
+            int p = b.getShort(2) & 0xffff;
+            if (p < 12 || p > total) return found;
+            while (p + 8 <= total) {
+                int type = b.getShort(p) & 0xffff;
+                long sizeL = b.getInt(p + 4) & 0xffffffffL;
+                if (sizeL < 8 || (long) p + sizeL > total) break;
+                int size = (int) sizeL;
+                if (type == 0x0200 && size >= 280) {
+                    int pkgId = b.getInt(p + 8);
+                    if (pkgId != 0x01 && pkgId != 0x02) {
+                        long keyOffL = b.getInt(p + 276) & 0xffffffffL;
+                        long keyPoolL = (long) p + keyOffL;
+                        if (keyOffL > 0 && keyPoolL + 28 <= (long) p + size) {
+                            int keyPool = (int) keyPoolL;
+                            if ((b.getShort(keyPool) & 0xffff) == 0x0001) {
+                                int count = b.getInt(keyPool + 8);
+                                for (int i = 0; i < count && found.size() < want.size(); i++) {
+                                    String name = Arsc.string(b, keyPool, i);
+                                    if (name != null && want.contains(name)) found.add(name);
+                                }
+                            }
+                        }
+                    }
+                }
+                p += size;
+            }
+        } catch (Exception ignored) {
+        }
+        return found;
+    }
+
     static boolean containsAscii(byte[] data, String needle) {
         byte[] pat = needle.getBytes(StandardCharsets.ISO_8859_1);
         if (pat.length == 0 || data.length < pat.length) return false;
@@ -176,6 +223,13 @@ public final class Doctor {
             String cloneNum = null, cloneOrig = null;
             boolean hasGms = false;
             boolean hasFcmPush = false;
+            boolean hasPostNotifications = false;
+            boolean hasFgsPerm = false;
+            boolean hasFgsTypePerm = false;
+            boolean hasAnyFgsTypeAttr = false;
+            int servicesMissingFgsType = 0;
+            boolean hasNotifListener = false;
+            boolean hasAppShortcuts = false;
             Set<String> extraProcesses = new LinkedHashSet<>();
             List<String> stack = new ArrayList<>();
             for (Axml.Node n : ax.nodes) {
@@ -184,6 +238,18 @@ public final class Doctor {
                     stack.add(n.name);
                     if ("application".equals(parent)) {
                         if ("provider".equals(n.name)) providers++;
+                        if ("service".equals(n.name)) {
+                            Axml.Attr fgsType = Axml.attr(n, "foregroundServiceType");
+                            if (fgsType == null || fgsType.data == 0) {
+                                servicesMissingFgsType++;
+                            } else {
+                                hasAnyFgsTypeAttr = true;
+                            }
+                            Axml.Attr perm = Axml.attr(n, "permission");
+                            if (perm != null && "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE".equals(perm.raw)) {
+                                hasNotifListener = true;
+                            }
+                        }
                         if ("activity".equals(n.name) || "activity-alias".equals(n.name)
                                 || "service".equals(n.name) || "receiver".equals(n.name) || "provider".equals(n.name)) {
                             Axml.Attr proc = Axml.attr(n, "process");
@@ -211,16 +277,44 @@ public final class Doctor {
                         }
                     } else if ("permission".equals(n.name) && "manifest".equals(parent)) {
                         perms++;
+                    } else if (("uses-permission".equals(n.name) || "uses-permission-sdk-23".equals(n.name))
+                            && "manifest".equals(parent)) {
+                        Axml.Attr k = Axml.attr(n, "name");
+                        if (k != null && k.raw != null) {
+                            if ("android.permission.POST_NOTIFICATIONS".equals(k.raw)) {
+                                hasPostNotifications = true;
+                            } else if ("android.permission.FOREGROUND_SERVICE".equals(k.raw)) {
+                                hasFgsPerm = true;
+                            } else if (k.raw.startsWith("android.permission.FOREGROUND_SERVICE_")) {
+                                hasFgsTypePerm = true;
+                            } else if ("android.permission.BIND_NOTIFICATION_LISTENER_SERVICE".equals(k.raw)) {
+                                hasNotifListener = true;
+                            }
+                        }
                     } else if ("action".equals(n.name)) {
                         Axml.Attr k = Axml.attr(n, "name");
                         if (k != null && ("com.google.android.c2dm.intent.RECEIVE".equals(k.raw)
                                 || "com.google.firebase.MESSAGING_EVENT".equals(k.raw))) {
                             hasFcmPush = true;
+                        } else if (k != null && "android.service.notification.NotificationListenerService".equals(k.raw)) {
+                            hasNotifListener = true;
+                        }
+                    }
+                    if ("meta-data".equals(n.name)) {
+                        Axml.Attr k = Axml.attr(n, "name");
+                        if (k != null && "android.app.shortcuts".equals(k.raw)) {
+                            hasAppShortcuts = true;
                         }
                     }
                 } else if (n.kind == Axml.END && !stack.isEmpty()) {
                     stack.remove(stack.size() - 1);
                 }
+            }
+
+            Set<String> foundFbKeys = new LinkedHashSet<>();
+            ZipEntry arscEntry = zip.getEntry("resources.arsc");
+            if (arscEntry != null) {
+                foundFbKeys = findResourceKeyNames(readEntry(zip, arscEntry), FIREBASE_CONFIG_KEYS);
             }
 
             boolean v1 = false;
@@ -273,12 +367,16 @@ public final class Doctor {
                 }
             }
 
+            List<String> featureSplitsWithArsc = new ArrayList<>();
             if (splitDirs != null && splitDirs.length > 0) {
                 for (String spPath : splitDirs) {
                     if (spPath == null || spPath.isEmpty()) continue;
                     File spFile = new File(spPath);
                     if (!spFile.isFile()) continue;
                     try (ZipFile spZip = new ZipFile(spFile)) {
+                        if (spZip.getEntry("resources.arsc") != null) {
+                            featureSplitsWithArsc.add(spFile.getName());
+                        }
                         Enumeration<? extends ZipEntry> spEntries = spZip.entries();
                         while (spEntries.hasMoreElements()) {
                             String sn = spEntries.nextElement().getName();
@@ -321,6 +419,13 @@ public final class Doctor {
             if (splitReq) {
                 findings.add("[INFO] App uses split APKs (isSplitRequired=true) - cloned as split set");
             }
+            if (!featureSplitsWithArsc.isEmpty()) {
+                findings.add("[WARN] Feature split(s) contain independent resources.arsc ("
+                        + String.join(", ", featureSplitsWithArsc)
+                        + ") - keep Merge Split APKs OFF and install as split set");
+            } else if (splitDirs != null && splitDirs.length > 0) {
+                findings.add("[TIP] Split set contains ABI/density/asset splits only - eligible for single-APK Merge Split APKs");
+            }
             if (split != null && split.raw != null) {
                 findings.add("[INFO] Split module: " + split.raw);
             }
@@ -350,6 +455,27 @@ public final class Doctor {
             }
             if (hasCustomNsc) {
                 findings.add("[TIP] Custom networkSecurityConfig detected - F-15 NSC override replaces it when cert/cleartext patching is enabled");
+            }
+            if (targetSdk >= 33 && !hasPostNotifications) {
+                findings.add("[WARN] targetSdk " + targetSdk + ": missing android.permission.POST_NOTIFICATIONS (runtime prompt required on Android 13+)");
+            }
+            if (targetSdk >= 34 && servicesMissingFgsType > 0) {
+                findings.add("[INFO] targetSdk " + targetSdk + ": " + servicesMissingFgsType + " <service> element(s) lack foregroundServiceType (required if started via startForeground)");
+            }
+            if (hasAnyFgsTypeAttr && !hasFgsPerm) {
+                findings.add("[WARN] <service> declares foregroundServiceType without android.permission.FOREGROUND_SERVICE");
+            }
+            if (targetSdk >= 34 && hasAnyFgsTypeAttr && !hasFgsTypePerm) {
+                findings.add("[WARN] targetSdk " + targetSdk + ": <service> declares foregroundServiceType without a typed FOREGROUND_SERVICE_* permission");
+            }
+            if (hasNotifListener) {
+                findings.add("[INFO] Uses BIND_NOTIFICATION_LISTENER_SERVICE - notification access must be manually granted to each clone");
+            }
+            if (hasAppShortcuts) {
+                findings.add("[INFO] Static app shortcuts declared (android.app.shortcuts) - intents are rewritten when cloning");
+            }
+            if (!foundFbKeys.isEmpty()) {
+                findings.add("[INFO] Firebase config resource key(s) present: " + String.join(", ", foundFbKeys) + " (values not inspected)");
             }
             int splitTotal = (splitDirs != null ? splitDirs.length : 0) + 1;
             if ((splitDirs != null && splitDirs.length > 0) || splitReq) {

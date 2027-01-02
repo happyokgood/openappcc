@@ -2,6 +2,7 @@ package io.openappcc;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.PendingIntent;
 import android.app.UiModeManager;
 import android.content.BroadcastReceiver;
@@ -36,6 +37,8 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
@@ -101,6 +104,7 @@ public class MainActivity extends Activity {
     private static final int REQ_IMPORT_CLONE_KEY = 414;
     private static final int REQ_EXPORT_CLONE_KEY = 415;
     private static final int REQ_CONFIRM_EXPORT_KEY = 416;
+    private static final int REQ_CONFIRM_SETTINGS_LOCK = 417;
     private static final String PREFS = "openappcc_prefs";
     private File pendingExportApk;
     private CloneRow pendingUpdateClone;
@@ -113,7 +117,10 @@ public class MainActivity extends Activity {
     private Button pendingSeedDataBtn;
     private File pendingCustomIconFile;
     private Button pendingCustomIconBtn;
+    private Button pendingIconPackBtn;
     private Runnable pendingCustomIconRefresh;
+    private Runnable pendingStudioRefreshCounts;
+    private boolean settingsUnlocked = false;
     private List<File> pendingReplaceFiles;
     private String pendingReplacePkg;
     private File pendingReplaceExportFile;
@@ -170,6 +177,8 @@ public class MainActivity extends Activity {
     private final List<AppRow> shownApps = new ArrayList<>();
     private final List<CloneRow> cloneRows = new ArrayList<>();
     private final List<CloneRow> shownClones = new ArrayList<>();
+    private final Map<String, String> pendingOtpProvision = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, org.json.JSONObject> cloneCapsCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final List<CreatedApkRow> createdApks = new ArrayList<>();
     private final List<CreatedApkRow> shownApks = new ArrayList<>();
     private final java.text.SimpleDateFormat fmtApkDate = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
@@ -512,6 +521,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        settingsUnlocked = false;
+        if (currentTab == 3 && prefs != null && prefs.getBoolean("defLockSettings", false)) {
+            selectTab(0);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         if (pkgReceiver != null) {
@@ -523,6 +541,7 @@ public class MainActivity extends Activity {
         }
         installedScanSeq++;
         apkScanSeq++;
+        pendingOtpProvision.clear();
         worker.shutdownNow();
     }
 
@@ -537,6 +556,10 @@ public class MainActivity extends Activity {
     }
 
     private void selectTab(int tab) {
+        if (tab == 3 && !settingsUnlocked && prefs != null && prefs.getBoolean("defLockSettings", false)) {
+            promptUnlockSettings();
+            return;
+        }
         currentTab = tab;
         pageApps.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
         pageClones.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
@@ -681,6 +704,26 @@ public class MainActivity extends Activity {
         bindPrefSwitch(R.id.defNoAutostart, "noAutostart", false);
         bindPrefSwitch(R.id.defNoCrash, "noCrashReporters", false);
         bindPrefSwitch(R.id.defAutoDeleteApk, "autoDeleteApk", false);
+        Switch swLockSettings = findViewById(R.id.defLockSettings);
+        if (swLockSettings != null) {
+            swLockSettings.setOnCheckedChangeListener(null);
+            swLockSettings.setChecked(prefs.getBoolean("defLockSettings", false));
+            swLockSettings.setOnCheckedChangeListener((btn, checked) -> {
+                if (!checked) {
+                    prefs.edit().putBoolean("defLockSettings", false).apply();
+                    return;
+                }
+                android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                boolean deviceSecure = km != null && km.isDeviceSecure();
+                String savedHash = prefs.getString("settingsLockPinHash", null);
+                if (!deviceSecure && (savedHash == null || savedHash.isEmpty())) {
+                    showSetSettingsPinDialog(swLockSettings);
+                } else {
+                    prefs.edit().putBoolean("defLockSettings", true).apply();
+                    settingsUnlocked = true;
+                }
+            });
+        }
         findViewById(R.id.settingsResetDefaults).setOnClickListener(v -> {
             SharedPreferences.Editor ed = prefs.edit();
             for (String k : new String[]{
@@ -704,15 +747,15 @@ public class MainActivity extends Activity {
     }
 
     private static String suggestedPresetLabel(String pkg) {
-        if ("com.whatsapp".equals(pkg) || "com.whatsapp.w4b".equals(pkg)) return "WhatsApp";
+        if ("com.whatsapp".equals(pkg) || "com.whatsapp.w4b".equals(pkg)) return "Messenger (Strict)";
         if ("org.telegram.messenger".equals(pkg) || "org.telegram.messenger.web".equals(pkg)
-                || "org.thunderdog.challegran".equals(pkg)) return "Telegram";
+                || "org.thunderdog.challegran".equals(pkg)) return "Messenger (Fast)";
         return "Recommended";
     }
 
     private Cloner.Options buildSuggestedOptions(String pkg) {
         String preset = suggestedPresetLabel(pkg);
-        boolean isWhatsApp = "WhatsApp".equals(preset);
+        boolean isStrictMessenger = "Messenger (Strict)".equals(preset);
         Cloner.Options o = new Cloner.Options();
         o.sameLength = true;
         o.tintIcon = true;
@@ -722,9 +765,9 @@ public class MainActivity extends Activity {
         o.patchDex = true;
         o.renameClasses = false;
         o.spoofSignature = true;
-        o.spoofAndroidId = isWhatsApp;
-        o.noWearable = isWhatsApp;
-        o.noCrashReporters = isWhatsApp;
+        o.spoofAndroidId = isStrictMessenger;
+        o.noWearable = isStrictMessenger;
+        o.noCrashReporters = isStrictMessenger;
         o.standalone = false;
         o.compressNativeLibs = false;
         o.keepDeviceAbiOnly = !"Recommended".equals(preset);
@@ -842,6 +885,46 @@ public class MainActivity extends Activity {
         d.clipboardTimeoutSec = prefs.getInt(p + "clipboardTimeoutSec", 0);
         d.disableCustomTabs = prefs.getBoolean(p + "disableCustomTabs", false);
         d.documentLaunchMode = prefs.getString(p + "documentLaunchMode", null);
+        d.useCloneIndex = prefs.getBoolean(p + "useCloneIndex", false);
+        d.flattenAdaptiveIcon = prefs.getBoolean(p + "flattenAdaptiveIcon", false);
+        d.forceDarkMode = prefs.getString(p + "forceDarkMode", null);
+        d.displayCutoutMode = prefs.getString(p + "displayCutoutMode", null);
+        d.freeformWindow = prefs.getBoolean(p + "freeformWindow", false);
+        String csp = prefs.getString(p + "customStripPermissions", "");
+        d.customStripPermissions = (csp != null && !csp.isEmpty()) ? csp : null;
+        d.forceCopyText = prefs.getBoolean(p + "forceCopyText", false);
+        d.disableShareActions = prefs.getBoolean(p + "disableShareActions", false);
+        d.decoyCalculator = prefs.getBoolean(p + "decoyCalculator", false);
+        d.hideNotificationDots = prefs.getBoolean(p + "hideNotificationDots", false);
+        d.stripNotificationActions = prefs.getBoolean(p + "stripNotificationActions", false);
+        d.muteAudioOnStart = prefs.getBoolean(p + "muteAudioOnStart", false);
+        d.restoreSeedOnStart = prefs.getBoolean(p + "restoreSeedOnStart", false);
+        String doe = prefs.getString(p + "deleteOnExitPaths", "");
+        d.deleteOnExitPaths = (doe != null && !doe.isEmpty()) ? doe : null;
+        d.requestAllFilesAccess = prefs.getBoolean(p + "requestAllFilesAccess", false);
+        d.autoStartOnBoot = prefs.getBoolean(p + "autoStartOnBoot", false);
+        String eba = prefs.getString(p + "exitBroadcastAction", "");
+        d.exitBroadcastAction = (eba != null && !eba.isEmpty()) ? eba : null;
+        d.tvLeanbackSupport = prefs.getBoolean(p + "tvLeanbackSupport", false);
+        d.lowMemoryMode = prefs.getBoolean(p + "lowMemoryMode", false);
+        String ta = prefs.getString(p + "transitionAnim", null);
+        d.transitionAnim = (ta != null && !ta.isEmpty()) ? ta : null;
+        String lpat = prefs.getString(p + "lockPatternHash", null);
+        d.lockPatternHash = (lpat != null && !lpat.isEmpty()) ? lpat : null;
+        d.lockOtpEnabled = prefs.getBoolean(p + "lockOtpEnabled", false)
+                || prefs.contains(p + "lockOtpSecret");
+        d.lockOtpSecret = null;
+        String nCol = prefs.getString(p + "notifColor", "");
+        d.notifColor = (nCol != null && !nCol.isEmpty()) ? nCol : null;
+        d.notifNoVibrate = prefs.getBoolean(p + "notifNoVibrate", false);
+        d.notifVisibility = prefs.getInt(p + "notifVisibility", -99);
+        d.inAppBrowser = prefs.getBoolean(p + "inAppBrowser", false);
+        d.enablePrefsInspector = prefs.getBoolean(p + "enablePrefsInspector", false);
+        d.quickSettingsTile = prefs.getBoolean(p + "quickSettingsTile", false);
+        d.directBootAware = prefs.getBoolean(p + "directBootAware", false);
+        d.mergeSplits = prefs.getBoolean(p + "mergeSplits", false);
+        d.hookShortcuts = prefs.getBoolean(p + "hookShortcuts", false);
+        d.earlyAppComponentFactory = prefs.getBoolean(p + "earlyAppComponentFactory", false);
         return d;
     }
 
@@ -933,6 +1016,39 @@ public class MainActivity extends Activity {
                 .putInt(p + "clipboardTimeoutSec", o.clipboardTimeoutSec)
                 .putBoolean(p + "disableCustomTabs", o.disableCustomTabs)
                 .putString(p + "documentLaunchMode", o.documentLaunchMode)
+                .putBoolean(p + "useCloneIndex", o.useCloneIndex)
+                .putBoolean(p + "flattenAdaptiveIcon", o.flattenAdaptiveIcon)
+                .putString(p + "forceDarkMode", o.forceDarkMode)
+                .putString(p + "displayCutoutMode", o.displayCutoutMode)
+                .putBoolean(p + "freeformWindow", o.freeformWindow)
+                .putString(p + "customStripPermissions", o.customStripPermissions != null ? o.customStripPermissions : "")
+                .putBoolean(p + "forceCopyText", o.forceCopyText)
+                .putBoolean(p + "disableShareActions", o.disableShareActions)
+                .putBoolean(p + "decoyCalculator", o.decoyCalculator)
+                .putBoolean(p + "hideNotificationDots", o.hideNotificationDots)
+                .putBoolean(p + "stripNotificationActions", o.stripNotificationActions)
+                .putBoolean(p + "muteAudioOnStart", o.muteAudioOnStart)
+                .putBoolean(p + "restoreSeedOnStart", o.restoreSeedOnStart)
+                .putString(p + "deleteOnExitPaths", o.deleteOnExitPaths != null ? o.deleteOnExitPaths : "")
+                .putBoolean(p + "requestAllFilesAccess", o.requestAllFilesAccess)
+                .putBoolean(p + "autoStartOnBoot", o.autoStartOnBoot)
+                .putString(p + "exitBroadcastAction", o.exitBroadcastAction != null ? o.exitBroadcastAction : "")
+                .putBoolean(p + "tvLeanbackSupport", o.tvLeanbackSupport)
+                .putBoolean(p + "lowMemoryMode", o.lowMemoryMode)
+                .putString(p + "transitionAnim", o.transitionAnim)
+                .putString(p + "lockPatternHash", o.lockPatternHash)
+                .putBoolean(p + "lockOtpEnabled", o.lockOtpEnabled || (o.lockOtpSecret != null && !o.lockOtpSecret.isEmpty()))
+                .remove(p + "lockOtpSecret")
+                .putString(p + "notifColor", o.notifColor != null ? o.notifColor : "")
+                .putBoolean(p + "notifNoVibrate", o.notifNoVibrate)
+                .putInt(p + "notifVisibility", o.notifVisibility)
+                .putBoolean(p + "inAppBrowser", o.inAppBrowser)
+                .putBoolean(p + "enablePrefsInspector", o.enablePrefsInspector)
+                .putBoolean(p + "quickSettingsTile", o.quickSettingsTile)
+                .putBoolean(p + "directBootAware", o.directBootAware)
+                .putBoolean(p + "mergeSplits", o.mergeSplits)
+                .putBoolean(p + "hookShortcuts", o.hookShortcuts)
+                .putBoolean(p + "earlyAppComponentFactory", o.earlyAppComponentFactory)
                 .apply();
     }
 
@@ -1390,15 +1506,6 @@ public class MainActivity extends Activity {
         else if ("io.openappcc.action.PICK_APK".equals(act)) openApkPicker();
     }
 
-    private static String makeSaltedPinHash(String pin) throws Exception {
-        byte[] salt = new byte[16];
-        new java.security.SecureRandom().nextBytes(salt);
-        StringBuilder sb = new StringBuilder(32);
-        for (byte b : salt) sb.append(String.format(Locale.US, "%02x", b & 0xff));
-        String saltHex = sb.toString();
-        return saltHex + ":" + Cloner.sha256Hex((saltHex + ":" + pin).getBytes(StandardCharsets.UTF_8));
-    }
-
     private void applySavedThemeMode() {
         if (android.os.Build.VERSION.SDK_INT >= 31 && prefs != null) {
             int m = prefs.getInt("themeMode", 0);
@@ -1450,6 +1557,12 @@ public class MainActivity extends Activity {
         int upgradableCount = 0;
         int upgradableOpenCount = 0;
         for (CloneRow c : cloneRows) {
+            if (!c.isOtherTool && !pendingOtpProvision.isEmpty()) {
+                String pendingSecret = pendingOtpProvision.get(c.pkg);
+                if (pendingSecret != null && !pendingSecret.isEmpty()) {
+                    provisionCloneOtp(c.pkg, pendingSecret, true);
+                }
+            }
             if (c.isOtherTool) otherCount++;
             boolean upgradable = isCloneUpgradable(c);
             if (upgradable) {
@@ -1557,6 +1670,8 @@ public class MainActivity extends Activity {
         TextView targetPkgTv = view.findViewById(R.id.dlgTargetPkg);
         EditText rangeEt = view.findViewById(R.id.dlgNumberRange);
         EditText labelEt = view.findViewById(R.id.dlgLabel);
+        EditText batchNamesEt = view.findViewById(R.id.dlgBatchNames);
+        Switch swUseCloneIndex = view.findViewById(R.id.swUseCloneIndex);
         EditText customPkgEt = view.findViewById(R.id.dlgCustomPkg);
         EditText versionNameEt = view.findViewById(R.id.dlgVersionName);
         EditText versionCodeEt = view.findViewById(R.id.dlgVersionCode);
@@ -1570,6 +1685,7 @@ public class MainActivity extends Activity {
         Switch swFlipIcon = view.findViewById(R.id.swFlipIcon);
         Switch swFlipIconV = view.findViewById(R.id.swFlipIconVertical);
         Switch swInvertIcon = view.findViewById(R.id.swInvertIcon);
+        Switch swFlattenAdaptive = view.findViewById(R.id.swFlattenAdaptive);
         SeekBar sbIconSat = view.findViewById(R.id.sbIconSaturation);
         TextView txtIconSat = view.findViewById(R.id.txtIconSaturation);
         Spinner spRotateIcon = view.findViewById(R.id.spRotateIcon);
@@ -1589,9 +1705,12 @@ public class MainActivity extends Activity {
         Spinner spMinSdk = view.findViewById(R.id.spMinSdk);
         Spinner spInstallLocation = view.findViewById(R.id.spInstallLocation);
         Switch swLargeHeap = view.findViewById(R.id.swLargeHeap);
+        Switch swLowMemory = view.findViewById(R.id.swLowMemory);
         Button btnPickCustomIcon = view.findViewById(R.id.btnPickCustomIcon);
+        Button btnPickIconPack = view.findViewById(R.id.btnPickIconPack);
         pendingCustomIconFile = null;
         pendingCustomIconBtn = btnPickCustomIcon;
+        pendingIconPackBtn = btnPickIconPack;
         Button btnPickSeedData = view.findViewById(R.id.btnPickSeedData);
         pendingSeedDataFile = preloadedSeed;
         pendingSeedDataBtn = btnPickSeedData;
@@ -1603,6 +1722,7 @@ public class MainActivity extends Activity {
                 cleanupTempPickedSeed(pendingSeedDataFile);
                 pendingSeedDataFile = null;
                 btnPickSeedData.setText("Initial App Data (.zip): None");
+                if (pendingStudioRefreshCounts != null) pendingStudioRefreshCounts.run();
                 Toast.makeText(this, "Cleared initial app data archive", Toast.LENGTH_SHORT).show();
             } else {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -1647,6 +1767,8 @@ public class MainActivity extends Activity {
         Switch swForceCloseExit = view.findViewById(R.id.swForceCloseExit);
         Switch swBiometricLock = view.findViewById(R.id.swBiometricLock);
         EditText lockPinEt = view.findViewById(R.id.dlgLockPin);
+        EditText lockPatternEt = view.findViewById(R.id.dlgLockPattern);
+        EditText lockOtpEt = view.findViewById(R.id.dlgLockOtp);
         Switch swWebViewDebug = view.findViewById(R.id.swWebViewDebug);
         EditText jvmProxyEt = view.findViewById(R.id.dlgJvmProxy);
         EditText buildPropsEt = view.findViewById(R.id.dlgBuildProps);
@@ -1670,8 +1792,35 @@ public class MainActivity extends Activity {
         Switch swMinimizeBack = view.findViewById(R.id.swMinimizeOnBack);
         EditText exitTimerEt = view.findViewById(R.id.dlgExitTimerMin);
         Switch swMuteNotifs = view.findViewById(R.id.swMuteNotifs);
+        Switch swHideNotifDots = view.findViewById(R.id.swHideNotifDots);
+        Switch swStripNotifActions = view.findViewById(R.id.swStripNotifActions);
+        Switch swMuteAudioStart = view.findViewById(R.id.swMuteAudioStart);
+        EditText notifColorEt = view.findViewById(R.id.dlgNotifColor);
+        Switch swNotifNoVibrate = view.findViewById(R.id.swNotifNoVibrate);
+        Spinner spNotifVisibility = view.findViewById(R.id.spNotifVisibility);
+        Switch swInAppBrowser = view.findViewById(R.id.swInAppBrowser);
+        Switch swPrefsInspector = view.findViewById(R.id.swPrefsInspector);
+        Switch swQuickTile = view.findViewById(R.id.swQuickTile);
+        Switch swDirectBoot = view.findViewById(R.id.swDirectBoot);
+        Switch swMergeSplits = view.findViewById(R.id.swMergeSplits);
+        Switch swHookShortcuts = view.findViewById(R.id.swHookShortcuts);
+        Switch swEarlyAppComponentFactory = view.findViewById(R.id.swEarlyAppComponentFactory);
+        Spinner spTransitionAnim = view.findViewById(R.id.spTransitionAnim);
         Switch swIgnoreCrashes = view.findViewById(R.id.swIgnoreCrashes);
         Switch swNoStrictMode = view.findViewById(R.id.swDisableStrictMode);
+        Spinner spForceDark = view.findViewById(R.id.spForceDark);
+        Spinner spCutoutMode = view.findViewById(R.id.spCutoutMode);
+        Switch swFreeformWindow = view.findViewById(R.id.swFreeformWindow);
+        EditText customStripPermsEt = view.findViewById(R.id.dlgCustomStripPerms);
+        Switch swForceCopyText = view.findViewById(R.id.swForceCopyText);
+        Switch swDisableShareActions = view.findViewById(R.id.swDisableShareActions);
+        Switch swDecoyCalculator = view.findViewById(R.id.swDecoyCalculator);
+        Switch swRestoreSeedStart = view.findViewById(R.id.swRestoreSeedStart);
+        EditText deleteOnExitEt = view.findViewById(R.id.dlgDeleteOnExit);
+        Switch swAllFilesAccess = view.findViewById(R.id.swAllFilesAccess);
+        Switch swAutoStartBoot = view.findViewById(R.id.swAutoStartBoot);
+        EditText exitBroadcastEt = view.findViewById(R.id.dlgExitBroadcast);
+        Switch swTvLeanback = view.findViewById(R.id.swTvLeanback);
 
         final GradientDrawable statusSwatchBg = new GradientDrawable();
         statusSwatchBg.setShape(GradientDrawable.OVAL);
@@ -1736,17 +1885,50 @@ public class MainActivity extends Activity {
         docLaunchAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spDocLaunch.setAdapter(docLaunchAdp);
 
+        final String[] forceDarkVals = {null, "on", "invert"};
+        ArrayAdapter<String> forceDarkAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"Off (Default)", "Force Dark", "Invert"});
+        forceDarkAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spForceDark.setAdapter(forceDarkAdp);
+
+        final String[] cutoutVals = {null, "shortEdges", "never", "always"};
+        ArrayAdapter<String> cutoutAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"Default", "Short Edges", "Never", "Always"});
+        cutoutAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spCutoutMode.setAdapter(cutoutAdp);
+
+        final String[] transitionAnimVals = {null, "fade", "slide", "zoom", "none"};
+        ArrayAdapter<String> transAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"Default", "Fade", "Slide", "Zoom", "None"});
+        transAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spTransitionAnim.setAdapter(transAdp);
+
+        final int[] notifVisVals = {-99, 1, 0, -1};
+        ArrayAdapter<String> notifVisAdp = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                new String[]{"No change", "Public (1)", "Private (0)", "Secret (-1)"});
+        notifVisAdp.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spNotifVisibility.setAdapter(notifVisAdp);
+
+        final boolean[] applyingControls = {false};
+        final Runnable[] refreshStatesRef = new Runnable[1];
         final Cloner.Options[] currentOptsRef = new Cloner.Options[1];
         Cloner.Options initOpts = updateTarget != null
                 ? loadAppOptions(updateTarget.pkg, app.pkg)
                 : loadAppOptions(app.pkg, null);
+        String savedBatchNames = updateTarget != null
+                ? prefs.getString("app:" + updateTarget.pkg + ":batchCustomNames",
+                prefs.getString("app:" + app.pkg + ":batchCustomNames", ""))
+                : prefs.getString("app:" + app.pkg + ":batchCustomNames", "");
         currentOptsRef[0] = initOpts;
         Runnable syncSwatches = () -> {
             updateColorSwatch(statusSwatchBg, statusBarColorEt.getText().toString().trim());
             updateColorSwatch(navSwatchBg, navBarColorEt.getText().toString().trim());
         };
         java.util.function.Consumer<Cloner.Options> applyControls = (o) -> {
+            applyingControls[0] = true;
+            try {
             currentOptsRef[0] = o;
+            swUseCloneIndex.setChecked(o.useCloneIndex);
             swSameLength.setChecked(o.sameLength);
             swTintIcon.setChecked(o.tintIcon);
             swBadgeIcon.setChecked(o.badgeIcon);
@@ -1754,6 +1936,7 @@ public class MainActivity extends Activity {
             swFlipIcon.setChecked(o.flipIcon);
             swFlipIconV.setChecked(o.flipIconVertical);
             swInvertIcon.setChecked(o.invertIcon);
+            swFlattenAdaptive.setChecked(o.flattenAdaptiveIcon);
             int satClamped = Math.max(0, Math.min(200, o.iconSaturation));
             sbIconSat.setProgress(satClamped);
             txtIconSat.setText(satClamped + "%");
@@ -1784,6 +1967,7 @@ public class MainActivity extends Activity {
             spKeepAbi.setSelection(abiIdx);
             spInstallLocation.setSelection(o.installLocation == 0 ? 1 : (o.installLocation == 2 ? 2 : 0));
             swLargeHeap.setChecked(o.largeHeap);
+            swLowMemory.setChecked(o.lowMemoryMode);
             swPatchDex.setChecked(o.patchDex);
             swRenameClasses.setChecked(o.renameClasses);
             swSpoofSig.setChecked(o.spoofSignature);
@@ -1795,9 +1979,11 @@ public class MainActivity extends Activity {
             spMinSdk.setSelection(o.minTargetSdk == 31 ? 1 : (o.minTargetSdk == 34 ? 2 : 0));
             swStandalone.setChecked(o.standalone);
             swNoAuto.setChecked(o.noAutostart);
+            swAutoStartBoot.setChecked(o.autoStartOnBoot);
             swNoWid.setChecked(o.noWidgets);
             swNoDef.setChecked(o.noAppDefaults);
             swNoWear.setChecked(o.noWearable);
+            swTvLeanback.setChecked(o.tvLeanbackSupport);
             swNoCrash.setChecked(o.noCrashReporters);
             swExRec.setChecked(o.excludeRecents);
             swNoBack.setChecked(o.noBackup);
@@ -1806,6 +1992,16 @@ public class MainActivity extends Activity {
             customLocaleEt.setText(o.customLocale != null ? o.customLocale : "");
             customModelEt.setText(o.customModel != null ? o.customModel : "");
             spRotation.setSelection("portrait".equals(o.rotationLock) ? 1 : ("landscape".equals(o.rotationLock) ? 2 : 0));
+            spForceDark.setSelection("on".equals(o.forceDarkMode) ? 1 : ("invert".equals(o.forceDarkMode) ? 2 : 0));
+            int coIdx = 0;
+            for (int ci = 1; ci < cutoutVals.length; ci++) {
+                if (cutoutVals[ci].equals(o.displayCutoutMode)) {
+                    coIdx = ci;
+                    break;
+                }
+            }
+            spCutoutMode.setSelection(coIdx);
+            swFreeformWindow.setChecked(o.freeformWindow);
             spSupportsRtl.setSelection("true".equals(o.supportsRtl) ? 1 : ("false".equals(o.supportsRtl) ? 2 : 0));
             int dlIdx = 0;
             for (int di = 1; di < docLaunchVals.length; di++) {
@@ -1833,7 +2029,36 @@ public class MainActivity extends Activity {
             swConfirmExit.setChecked(o.confirmExit);
             swMinimizeBack.setChecked(o.minimizeOnBack);
             exitTimerEt.setText(o.exitTimerMinutes > 0 ? String.valueOf(o.exitTimerMinutes) : "");
+            exitBroadcastEt.setText(o.exitBroadcastAction != null ? o.exitBroadcastAction : "");
             swMuteNotifs.setChecked(o.muteNotifications);
+            swHideNotifDots.setChecked(o.hideNotificationDots);
+            swStripNotifActions.setChecked(o.stripNotificationActions);
+            swMuteAudioStart.setChecked(o.muteAudioOnStart);
+            notifColorEt.setText(o.notifColor != null ? o.notifColor : "");
+            swNotifNoVibrate.setChecked(o.notifNoVibrate);
+            int nvIdx = 0;
+            for (int ni = 1; ni < notifVisVals.length; ni++) {
+                if (notifVisVals[ni] == o.notifVisibility) {
+                    nvIdx = ni;
+                    break;
+                }
+            }
+            spNotifVisibility.setSelection(nvIdx);
+            int taIdx = 0;
+            for (int ti = 1; ti < transitionAnimVals.length; ti++) {
+                if (transitionAnimVals[ti].equals(o.transitionAnim)) {
+                    taIdx = ti;
+                    break;
+                }
+            }
+            spTransitionAnim.setSelection(taIdx);
+            swInAppBrowser.setChecked(o.inAppBrowser);
+            swPrefsInspector.setChecked(o.enablePrefsInspector);
+            swQuickTile.setChecked(o.quickSettingsTile);
+            swDirectBoot.setChecked(o.directBootAware);
+            swMergeSplits.setChecked(o.mergeSplits);
+            swHookShortcuts.setChecked(o.hookShortcuts);
+            swEarlyAppComponentFactory.setChecked(o.earlyAppComponentFactory);
             swIgnoreCrashes.setChecked(o.ignoreCrashes);
             swNoStrictMode.setChecked(o.disableStrictMode);
             swMaxAspect.setChecked(o.maxAspect);
@@ -1841,9 +2066,15 @@ public class MainActivity extends Activity {
             swDisableHwAccel.setChecked(o.disableHardwareAccel);
             swStripInternet.setChecked(o.stripInternet);
             swStripNotif.setChecked(o.stripNotifications);
+            customStripPermsEt.setText(o.customStripPermissions != null ? o.customStripPermissions : "");
+            swForceCopyText.setChecked(o.forceCopyText);
+            swDisableShareActions.setChecked(o.disableShareActions);
             swNoCleartext.setChecked(o.noCleartextTraffic);
             swTrustUserCa.setChecked(o.trustUserCa);
             swExposeDocs.setChecked(o.exposeDocumentsProvider);
+            swRestoreSeedStart.setChecked(o.restoreSeedOnStart);
+            deleteOnExitEt.setText(o.deleteOnExitPaths != null ? o.deleteOnExitPaths : "");
+            swAllFilesAccess.setChecked(o.requestAllFilesAccess);
             swWebViewOptOut.setChecked(o.webViewOptOut);
             int padIdx = 0;
             for (int pi = 0; pi < paddingVals.length; pi++) {
@@ -1865,15 +2096,28 @@ public class MainActivity extends Activity {
             swClearOnExit.setChecked(o.clearCacheOnExit);
             swForceCloseExit.setChecked(o.forceCloseOnExit);
             swBiometricLock.setChecked(o.biometricLock);
+            swDecoyCalculator.setChecked(o.decoyCalculator);
             lockPinEt.setText("");
             lockPinEt.setHint(o.lockPinHash != null && !o.lockPinHash.isEmpty()
                     ? "App Lock PIN set (enter new or 'clear')"
                     : "App Lock PIN/Password (blank = none)");
+            lockPatternEt.setText("");
+            lockPatternEt.setHint(o.lockPatternHash != null && !o.lockPatternHash.isEmpty()
+                    ? "Pattern set (enter new or 'clear')"
+                    : "Pattern sequence (e.g. 1-2-5-8, blank=none)");
+            lockOtpEt.setText("");
+            lockOtpEt.setHint(o.lockOtpEnabled
+                    ? "TOTP lock enabled (enter secret to rotate or 'clear')"
+                    : "TOTP Base32 secret (blank=none)");
             swWebViewDebug.setChecked(o.webViewDebug);
             jvmProxyEt.setText(o.jvmProxy != null ? o.jvmProxy : "");
             buildPropsEt.setText(o.buildProps != null ? o.buildProps : "");
+            } finally {
+                applyingControls[0] = false;
+            }
         };
         applyControls.accept(initOpts);
+        batchNamesEt.setText(savedBatchNames != null ? savedBatchNames : "");
         if (updateTarget != null) {
             rangeEt.setText(String.valueOf(updateTarget.cloneNum));
             labelEt.setText(updateTarget.label);
@@ -1928,12 +2172,14 @@ public class MainActivity extends Activity {
                 int bsPos = spBadgeSize.getSelectedItemPosition();
                 int badgeScale = (bsPos >= 0 && bsPos < badgeScaleVals.length)
                         ? badgeScaleVals[bsPos] : Icon.DEFAULT_BADGE_SCALE;
-                Bitmap bmp = Icon.paintBitmap(baseIcon, previewNum, Cloner.ICON_STRENGTH, drawBadge, tint, flip, rotDeg, bText, multi, badgeScale, padPct, sat, invert, flipV);
+                int previewBadgeNum = swUseCloneIndex.isChecked() ? 1 : previewNum;
+                Bitmap bmp = Icon.paintBitmap(baseIcon, previewBadgeNum, Cloner.ICON_STRENGTH, drawBadge, tint, flip, rotDeg, bText, multi, badgeScale, padPct, sat, invert, flipV);
                 if (bmp != null) previewIcon.setImageBitmap(bmp);
                 else previewIcon.setImageDrawable(baseIcon);
             } else {
                 previewIcon.setImageDrawable(baseIcon);
             }
+            if (!applyingControls[0] && refreshStatesRef[0] != null) refreshStatesRef[0].run();
         };
 
         TextView cNext = view.findViewById(R.id.dlgChipNext);
@@ -1964,6 +2210,7 @@ public class MainActivity extends Activity {
         rangeEt.addTextChangedListener(previewWatcher);
         customPkgEt.addTextChangedListener(previewWatcher);
         badgeTextEt.addTextChangedListener(previewWatcher);
+        swUseCloneIndex.setOnCheckedChangeListener((b, c) -> refreshPreview.run());
         swSameLength.setOnCheckedChangeListener((b, c) -> refreshPreview.run());
         swTintIcon.setOnCheckedChangeListener((b, c) -> refreshPreview.run());
         swBadgeIcon.setOnCheckedChangeListener((b, c) -> refreshPreview.run());
@@ -1982,21 +2229,30 @@ public class MainActivity extends Activity {
         sbBrightness.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
                 txtBrightness.setText(p == 0 ? "Default" : (p + "%"));
+                if (fromUser && !applyingControls[0] && refreshStatesRef[0] != null) refreshStatesRef[0].run();
             }
             @Override public void onStartTrackingTouch(SeekBar sb) {}
-            @Override public void onStopTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                if (!applyingControls[0] && refreshStatesRef[0] != null) refreshStatesRef[0].run();
+            }
         });
         sbFontScale.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
                 txtFontScale.setText((75 + p) + "%");
+                if (fromUser && !applyingControls[0] && refreshStatesRef[0] != null) refreshStatesRef[0].run();
             }
             @Override public void onStartTrackingTouch(SeekBar sb) {}
-            @Override public void onStopTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                if (!applyingControls[0] && refreshStatesRef[0] != null) refreshStatesRef[0].run();
+            }
         });
         TextWatcher swatchWatcher = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { syncSwatches.run(); }
+            @Override public void afterTextChanged(Editable s) {
+                syncSwatches.run();
+                if (!applyingControls[0] && refreshStatesRef[0] != null) refreshStatesRef[0].run();
+            }
         };
         statusBarColorEt.addTextChangedListener(swatchWatcher);
         navBarColorEt.addTextChangedListener(swatchWatcher);
@@ -2022,20 +2278,45 @@ public class MainActivity extends Activity {
             @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { refreshPreview.run(); }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
+        final TextView txtStudioActiveTotal = view.findViewById(R.id.txtStudioActiveTotal);
+        final View btnStudioClose = view.findViewById(R.id.btnStudioClose);
+        final Button btnStudioCancel = view.findViewById(R.id.btnStudioCancel);
+        final Button btnStudioReset = view.findViewById(R.id.btnStudioReset);
+        final Button btnStudioSubmit = view.findViewById(R.id.btnStudioSubmit);
         final StudioBlock[] blocks = {
-                new StudioBlock(view.findViewById(R.id.blkIdentityHeader), view.findViewById(R.id.blkIdentityBody),
-                        view.findViewById(R.id.blkIdentityCount), view.findViewById(R.id.blkIdentityChevron), true),
-                new StudioBlock(view.findViewById(R.id.blkIconHeader), view.findViewById(R.id.blkIconBody),
-                        view.findViewById(R.id.blkIconCount), view.findViewById(R.id.blkIconChevron), true),
-                new StudioBlock(view.findViewById(R.id.blkPkgHeader), view.findViewById(R.id.blkPkgBody),
-                        view.findViewById(R.id.blkPkgCount), view.findViewById(R.id.blkPkgChevron), false),
-                new StudioBlock(view.findViewById(R.id.blkDisplayHeader), view.findViewById(R.id.blkDisplayBody),
-                        view.findViewById(R.id.blkDisplayCount), view.findViewById(R.id.blkDisplayChevron), false),
-                new StudioBlock(view.findViewById(R.id.blkPrivacyHeader), view.findViewById(R.id.blkPrivacyBody),
-                        view.findViewById(R.id.blkPrivacyCount), view.findViewById(R.id.blkPrivacyChevron), false),
-                new StudioBlock(view.findViewById(R.id.blkLifecycleHeader), view.findViewById(R.id.blkLifecycleBody),
-                        view.findViewById(R.id.blkLifecycleCount), view.findViewById(R.id.blkLifecycleChevron), false)
+                new StudioBlock(view.findViewById(R.id.blkIdentityWrap), view.findViewById(R.id.blkIdentityHeader),
+                        view.findViewById(R.id.blkIdentityBody), view.findViewById(R.id.blkIdentityCount),
+                        view.findViewById(R.id.blkIdentityChevron), view.findViewById(R.id.catTabIdentity), "Identity", true),
+                new StudioBlock(view.findViewById(R.id.blkIconWrap), view.findViewById(R.id.blkIconHeader),
+                        view.findViewById(R.id.blkIconBody), view.findViewById(R.id.blkIconCount),
+                        view.findViewById(R.id.blkIconChevron), view.findViewById(R.id.catTabIcon), "Icon", true),
+                new StudioBlock(view.findViewById(R.id.blkDisplayWrap), view.findViewById(R.id.blkDisplayHeader),
+                        view.findViewById(R.id.blkDisplayBody), view.findViewById(R.id.blkDisplayCount),
+                        view.findViewById(R.id.blkDisplayChevron), view.findViewById(R.id.catTabDisplay), "Display", true),
+                new StudioBlock(view.findViewById(R.id.blkPrivacyWrap), view.findViewById(R.id.blkPrivacyHeader),
+                        view.findViewById(R.id.blkPrivacyBody), view.findViewById(R.id.blkPrivacyCount),
+                        view.findViewById(R.id.blkPrivacyChevron), view.findViewById(R.id.catTabPrivacy), "Privacy", true),
+                new StudioBlock(view.findViewById(R.id.blkLockWrap), view.findViewById(R.id.blkLockHeader),
+                        view.findViewById(R.id.blkLockBody), view.findViewById(R.id.blkLockCount),
+                        view.findViewById(R.id.blkLockChevron), view.findViewById(R.id.catTabLock), "App Lock", true),
+                new StudioBlock(view.findViewById(R.id.blkNotifWrap), view.findViewById(R.id.blkNotifHeader),
+                        view.findViewById(R.id.blkNotifBody), view.findViewById(R.id.blkNotifCount),
+                        view.findViewById(R.id.blkNotifChevron), view.findViewById(R.id.catTabNotif), "Notifs", true),
+                new StudioBlock(view.findViewById(R.id.blkNetworkWrap), view.findViewById(R.id.blkNetworkHeader),
+                        view.findViewById(R.id.blkNetworkBody), view.findViewById(R.id.blkNetworkCount),
+                        view.findViewById(R.id.blkNetworkChevron), view.findViewById(R.id.catTabNetwork), "Network", true),
+                new StudioBlock(view.findViewById(R.id.blkStorageWrap), view.findViewById(R.id.blkStorageHeader),
+                        view.findViewById(R.id.blkStorageBody), view.findViewById(R.id.blkStorageCount),
+                        view.findViewById(R.id.blkStorageChevron), view.findViewById(R.id.catTabStorage), "Storage", true),
+                new StudioBlock(view.findViewById(R.id.blkLifecycleWrap), view.findViewById(R.id.blkLifecycleHeader),
+                        view.findViewById(R.id.blkLifecycleBody), view.findViewById(R.id.blkLifecycleCount),
+                        view.findViewById(R.id.blkLifecycleChevron), view.findViewById(R.id.catTabLifecycle), "Lifecycle", true),
+                new StudioBlock(view.findViewById(R.id.blkEngineWrap), view.findViewById(R.id.blkEngineHeader),
+                        view.findViewById(R.id.blkEngineBody), view.findViewById(R.id.blkEngineCount),
+                        view.findViewById(R.id.blkEngineChevron), view.findViewById(R.id.catTabEngine), "Engine", true)
         };
+        final TextView catTabAll = view.findViewById(R.id.catTabAll);
+        final int[] selectedCatIdx = {0};
         EditText optFilterEt = view.findViewById(R.id.dlgOptionFilter);
         View optFilterClear = view.findViewById(R.id.dlgOptionFilterClear);
         TextView chipActiveOnly = view.findViewById(R.id.chipActiveOnly);
@@ -2054,51 +2335,105 @@ public class MainActivity extends Activity {
             String q = optFilterEt.getText() == null ? "" : optFilterEt.getText().toString().trim().toLowerCase(Locale.US);
             if (optFilterClear != null) optFilterClear.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
             boolean filtering = !q.isEmpty() || activeOnlyFlag[0];
+            boolean showAllCats = selectedCatIdx[0] == blocks.length;
             int totalHits = 0;
+            int totalActive = 0;
             for (int bi = 0; bi < blocks.length; bi++) {
                 StudioBlock blk = blocks[bi];
-                View card = blk.header != null && blk.header.getParent() instanceof View
-                        ? (View) blk.header.getParent() : null;
+                Cloner.Options curO = currentOptsRef[0];
                 int activeCount = countActiveInBlock(blk.body, baseDef, defaultScaleIdx[0],
-                        currentOptsRef[0] != null ? currentOptsRef[0].lockPinHash : null,
+                        curO != null ? curO.lockPinHash : null,
+                        curO != null ? curO.lockPatternHash : null,
+                        curO != null && curO.lockOtpEnabled,
                         pendingCustomIconFile != null, pendingSeedDataFile != null);
+                totalActive += activeCount;
+                if (blk.tab != null) {
+                    blk.tab.setText(activeCount > 0 ? (blk.tabLabel + " \u00b7 " + activeCount) : blk.tabLabel);
+                    styleChip(blk.tab, !filtering && selectedCatIdx[0] == bi);
+                }
                 if (filtering) {
                     int hits = filterBlockRows(blk.body, q, activeOnlyFlag[0], baseDef, defaultScaleIdx[0],
-                            currentOptsRef[0] != null ? currentOptsRef[0].lockPinHash : null,
+                            curO != null ? curO.lockPinHash : null,
+                            curO != null ? curO.lockPatternHash : null,
+                            curO != null && curO.lockOtpEnabled,
                             pendingCustomIconFile != null, pendingSeedDataFile != null);
                     totalHits += hits;
-                    if (card != null) card.setVisibility(hits > 0 ? View.VISIBLE : View.GONE);
+                    if (blk.wrap != null) blk.wrap.setVisibility(hits > 0 ? View.VISIBLE : View.GONE);
                     blk.setExpanded(hits > 0);
                     blk.countPill.setText(hits == 1 ? "1 hit" : hits + " hits");
                 } else {
-                    if (card != null) card.setVisibility(View.VISIBLE);
+                    boolean visible = showAllCats || selectedCatIdx[0] == bi;
+                    if (blk.wrap != null) blk.wrap.setVisibility(visible ? View.VISIBLE : View.GONE);
                     filterBlockRows(blk.body, "", false, baseDef, defaultScaleIdx[0],
-                            currentOptsRef[0] != null ? currentOptsRef[0].lockPinHash : null,
+                            curO != null ? curO.lockPinHash : null,
+                            curO != null ? curO.lockPatternHash : null,
+                            curO != null && curO.lockOtpEnabled,
                             pendingCustomIconFile != null, pendingSeedDataFile != null);
                     blk.setExpanded(blk.expanded);
                     blk.countPill.setText(activeCount + " active");
                 }
             }
+            if (catTabAll != null) {
+                catTabAll.setText("All");
+                styleChip(catTabAll, !filtering && showAllCats);
+            }
+            if (txtStudioActiveTotal != null) {
+                txtStudioActiveTotal.setText(totalActive + " active");
+            }
             if (filterEmptyWrap != null) {
                 filterEmptyWrap.setVisibility(filtering && totalHits == 0 ? View.VISIBLE : View.GONE);
             }
         };
+        refreshStatesRef[0] = refreshBlockStates;
+        pendingStudioRefreshCounts = refreshBlockStates;
+        Set<Integer> wiredControlIds = new HashSet<>(Arrays.asList(
+                R.id.dlgNumberRange, R.id.dlgCustomPkg, R.id.dlgBadgeText,
+                R.id.dlgStatusBarColor, R.id.dlgNavBarColor,
+                R.id.swUseCloneIndex, R.id.swSameLength, R.id.swTintIcon, R.id.swBadgeIcon,
+                R.id.swMultiColor, R.id.swFlipIcon, R.id.swFlipIconVertical, R.id.swInvertIcon,
+                R.id.swExportOnly,
+                R.id.spRotateIcon, R.id.spBadgeSize, R.id.spIconPadding));
+        for (StudioBlock blk : blocks) {
+            attachLiveCountListeners(blk.body, wiredControlIds, applyingControls, refreshBlockStates);
+        }
+        for (int bi = 0; bi < blocks.length; bi++) {
+            final int catIdx = bi;
+            StudioBlock blk = blocks[bi];
+            if (blk.tab != null) {
+                blk.tab.setOnClickListener(v -> {
+                    selectedCatIdx[0] = catIdx;
+                    blk.expanded = true;
+                    if (activeOnlyFlag[0]) {
+                        activeOnlyFlag[0] = false;
+                        styleChip(chipActiveOnly, false);
+                    }
+                    if (optFilterEt.getText() != null && optFilterEt.getText().length() > 0) {
+                        optFilterEt.setText("");
+                    } else {
+                        refreshBlockStates.run();
+                    }
+                });
+            }
+            blk.header.setOnClickListener(v -> {
+                boolean next = blk.body.getVisibility() != View.VISIBLE;
+                blk.expanded = next;
+                blk.setExpanded(next);
+            });
+        }
+        if (catTabAll != null) {
+            catTabAll.setOnClickListener(v -> {
+                selectedCatIdx[0] = blocks.length;
+                for (StudioBlock blk : blocks) blk.expanded = true;
+                refreshBlockStates.run();
+            });
+        }
         if (filterResetBtn != null) {
             filterResetBtn.setOnClickListener(v -> {
                 activeOnlyFlag[0] = false;
                 styleChip(chipActiveOnly, false);
                 optFilterEt.setText("");
-                for (int bi = 0; bi < blocks.length; bi++) {
-                    blocks[bi].expanded = bi < 2;
-                }
+                for (StudioBlock blk : blocks) blk.expanded = blk.defaultExpanded;
                 refreshBlockStates.run();
-            });
-        }
-        for (StudioBlock blk : blocks) {
-            blk.header.setOnClickListener(v -> {
-                boolean next = blk.body.getVisibility() != View.VISIBLE;
-                blk.expanded = next;
-                blk.setExpanded(next);
             });
         }
         chipActiveOnly.setOnClickListener(v -> {
@@ -2169,6 +2504,7 @@ public class MainActivity extends Activity {
         view.findViewById(R.id.btnResetAppDefaults).setOnClickListener(v -> {
             resetAppOptions(app.pkg);
             if (updateTarget != null) resetAppOptions(updateTarget.pkg);
+            batchNamesEt.setText("");
             applyControls.accept(defaultOptions());
             refreshPreview.run();
             refreshBlockStates.run();
@@ -2178,17 +2514,24 @@ public class MainActivity extends Activity {
         refreshPreview.run();
         refreshBlockStates.run();
 
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle(updateTarget != null
-                        ? (updateTarget.isOtherTool ? "Upgrade to openappcc #" + updateTarget.cloneNum : "Upgrade / Edit #" + updateTarget.cloneNum)
-                        : "Clone Studio")
-                .setView(view)
-                .setNegativeButton("Cancel", null)
-                .setNeutralButton("Doctor", null)
-                .setPositiveButton(updateTarget != null
-                        ? (updateTarget.isOtherTool ? "Build & Upgrade" : "Upgrade & Install")
-                        : "Clone & Install", null)
-                .create();
+        final Dialog dlg = new Dialog(this, R.style.AppTheme);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dlg.setContentView(view);
+        Window dlgWin = dlg.getWindow();
+        if (dlgWin != null) {
+            dlgWin.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+            dlgWin.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+
+        btnStudioClose.setOnClickListener(v -> dlg.dismiss());
+        btnStudioCancel.setOnClickListener(v -> dlg.dismiss());
+        btnStudioReset.setOnClickListener(v -> {
+            batchNamesEt.setText("");
+            applyControls.accept(defaultOptions());
+            refreshPreview.run();
+            refreshBlockStates.run();
+            Toast.makeText(this, "Controls reset to defaults", Toast.LENGTH_SHORT).show();
+        });
 
         pendingCustomIconRefresh = refreshPreview;
         btnPickCustomIcon.setOnClickListener(v -> {
@@ -2196,7 +2539,9 @@ public class MainActivity extends Activity {
                 cleanupTempPickedSeed(pendingCustomIconFile);
                 pendingCustomIconFile = null;
                 btnPickCustomIcon.setText("Custom Icon Image: Default");
+                btnPickIconPack.setText("Load From Installed Icon Pack\u2026");
                 refreshPreview.run();
+                refreshBlockStates.run();
                 Toast.makeText(this, "Cleared custom icon", Toast.LENGTH_SHORT).show();
             } else {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -2205,8 +2550,10 @@ public class MainActivity extends Activity {
                 startActivityForResult(i, REQ_PICK_CUSTOM_ICON);
             }
         });
+        btnPickIconPack.setOnClickListener(v -> showIconPackPicker(app.pkg, btnPickCustomIcon, btnPickIconPack, refreshPreview, refreshBlockStates));
 
         dlg.setOnDismissListener(d -> {
+            pendingStudioRefreshCounts = null;
             if (pendingSeedDataBtn == btnPickSeedData) {
                 pendingSeedDataBtn = null;
             }
@@ -2216,6 +2563,7 @@ public class MainActivity extends Activity {
             }
             if (pendingCustomIconBtn == btnPickCustomIcon) {
                 pendingCustomIconBtn = null;
+                pendingIconPackBtn = null;
                 pendingCustomIconRefresh = null;
             }
             if (pendingCustomIconFile != null) {
@@ -2224,18 +2572,15 @@ public class MainActivity extends Activity {
             }
         });
 
-        dlg.setOnShowListener(d -> {
-            Button posBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
-            Runnable syncPosLabel = () -> posBtn.setText(swExportOnly.isChecked()
-                    ? (updateTarget != null ? "Build & Export" : "Clone & Export")
-                    : (updateTarget != null ? (updateTarget.isOtherTool ? "Build & Upgrade" : "Upgrade & Install") : "Clone & Install"));
+        Runnable syncPosLabel = () -> btnStudioSubmit.setText(swExportOnly.isChecked()
+                ? (updateTarget != null ? "Build & Export" : "Clone & Export")
+                : (updateTarget != null ? (updateTarget.isOtherTool ? "Build & Upgrade" : "Upgrade & Install") : "Clone & Install"));
+        syncPosLabel.run();
+        swExportOnly.setOnCheckedChangeListener((b, c) -> {
             syncPosLabel.run();
-            swExportOnly.setOnCheckedChangeListener((b, c) -> syncPosLabel.run());
-            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                File f = externalApk != null ? externalApk : new File(app.sourceDir);
-                showDoctorDialog(app.label, f, externalApk != null ? null : app.splitDirs);
-            });
-            posBtn.setOnClickListener(v -> {
+            if (!applyingControls[0]) refreshBlockStates.run();
+        });
+        btnStudioSubmit.setOnClickListener(v -> {
                 String customPkg = customPkgEt.getText().toString().trim();
                 if (!customPkg.isEmpty() && !isValidPackage(customPkg)) {
                     Toast.makeText(this, "Invalid custom package ID: " + customPkg, Toast.LENGTH_LONG).show();
@@ -2245,7 +2590,9 @@ public class MainActivity extends Activity {
                         ? parseNumbers(rangeEt.getText().toString(), nextFree, 1)
                         : Collections.singletonList(parseNumbers(rangeEt.getText().toString(), nextFree, 1).get(0));
                 String customLbl = labelEt.getText().toString().trim();
+                String batchNamesRaw = batchNamesEt.getText() != null ? batchNamesEt.getText().toString().trim() : "";
                 Cloner.Options opts = new Cloner.Options();
+                opts.useCloneIndex = swUseCloneIndex.isChecked();
                 opts.sameLength = swSameLength.isChecked();
                 opts.tintIcon = swTintIcon.isChecked();
                 opts.badgeIcon = swBadgeIcon.isChecked();
@@ -2256,6 +2603,7 @@ public class MainActivity extends Activity {
                 opts.flipIcon = swFlipIcon.isChecked();
                 opts.flipIconVertical = swFlipIconV.isChecked();
                 opts.invertIcon = swInvertIcon.isChecked();
+                opts.flattenAdaptiveIcon = swFlattenAdaptive.isChecked();
                 opts.iconSaturation = Math.max(0, Math.min(200, sbIconSat.getProgress()));
                 opts.rotateIcon = spRotateIcon.getSelectedItemPosition() * 90;
                 opts.badgeText = badgeTextEt.getText().toString().trim();
@@ -2275,13 +2623,16 @@ public class MainActivity extends Activity {
                 int instLocSel = spInstallLocation.getSelectedItemPosition();
                 opts.installLocation = instLocSel == 1 ? 0 : (instLocSel == 2 ? 2 : -1);
                 opts.largeHeap = swLargeHeap.isChecked();
+                opts.lowMemoryMode = swLowMemory.isChecked();
                 int sdkSel = spMinSdk.getSelectedItemPosition();
                 opts.minTargetSdk = sdkSel == 1 ? 31 : (sdkSel == 2 ? 34 : 0);
                 opts.standalone = swStandalone.isChecked();
                 opts.noAutostart = swNoAuto.isChecked();
+                opts.autoStartOnBoot = swAutoStartBoot.isChecked();
                 opts.noWidgets = swNoWid.isChecked();
                 opts.noAppDefaults = swNoDef.isChecked();
                 opts.noWearable = swNoWear.isChecked();
+                opts.tvLeanbackSupport = swTvLeanback.isChecked();
                 opts.noCrashReporters = swNoCrash.isChecked();
                 opts.excludeRecents = swExRec.isChecked();
                 opts.noBackup = swNoBack.isChecked();
@@ -2293,6 +2644,11 @@ public class MainActivity extends Activity {
                 opts.customModel = customModelEt.getText().toString().trim();
                 int rotSel = spRotation.getSelectedItemPosition();
                 opts.rotationLock = rotSel == 1 ? "portrait" : (rotSel == 2 ? "landscape" : null);
+                int fdSel = spForceDark.getSelectedItemPosition();
+                opts.forceDarkMode = (fdSel >= 1 && fdSel < forceDarkVals.length) ? forceDarkVals[fdSel] : null;
+                int coSel = spCutoutMode.getSelectedItemPosition();
+                opts.displayCutoutMode = (coSel >= 1 && coSel < cutoutVals.length) ? cutoutVals[coSel] : null;
+                opts.freeformWindow = swFreeformWindow.isChecked();
                 int rtlSel = spSupportsRtl.getSelectedItemPosition();
                 opts.supportsRtl = rtlSel == 1 ? "true" : (rtlSel == 2 ? "false" : null);
                 opts.maxAspect = swMaxAspect.isChecked();
@@ -2300,9 +2656,17 @@ public class MainActivity extends Activity {
                 opts.disableHardwareAccel = swDisableHwAccel.isChecked();
                 opts.stripInternet = swStripInternet.isChecked();
                 opts.stripNotifications = swStripNotif.isChecked();
+                String customStripRaw = customStripPermsEt.getText().toString().trim();
+                opts.customStripPermissions = customStripRaw.isEmpty() ? null : customStripRaw;
+                opts.forceCopyText = swForceCopyText.isChecked();
+                opts.disableShareActions = swDisableShareActions.isChecked();
                 opts.noCleartextTraffic = swNoCleartext.isChecked();
                 opts.trustUserCa = swTrustUserCa.isChecked();
                 opts.exposeDocumentsProvider = swExposeDocs.isChecked();
+                opts.restoreSeedOnStart = swRestoreSeedStart.isChecked();
+                String delExitRaw = deleteOnExitEt.getText().toString().trim();
+                opts.deleteOnExitPaths = delExitRaw.isEmpty() ? null : delExitRaw;
+                opts.requestAllFilesAccess = swAllFilesAccess.isChecked();
                 opts.webViewOptOut = swWebViewOptOut.isChecked();
                 int padSel = spIconPadding.getSelectedItemPosition();
                 opts.iconPadding = (padSel >= 0 && padSel < paddingVals.length) ? paddingVals[padSel] : 0;
@@ -2318,12 +2682,13 @@ public class MainActivity extends Activity {
                 opts.clearCacheOnExit = swClearOnExit.isChecked();
                 opts.forceCloseOnExit = swForceCloseExit.isChecked();
                 opts.biometricLock = swBiometricLock.isChecked();
+                opts.decoyCalculator = swDecoyCalculator.isChecked();
                 String rawPin = lockPinEt.getText() != null ? lockPinEt.getText().toString().trim() : "";
                 if ("clear".equalsIgnoreCase(rawPin)) {
                     opts.lockPinHash = null;
                 } else if (!rawPin.isEmpty()) {
                     try {
-                        opts.lockPinHash = makeSaltedPinHash(rawPin);
+                        opts.lockPinHash = Cloner.hashPinPbkdf2(rawPin);
                     } catch (Throwable pt) {
                         Toast.makeText(this, "Failed to hash PIN: " + pt.getMessage(), Toast.LENGTH_SHORT).show();
                         return;
@@ -2331,6 +2696,57 @@ public class MainActivity extends Activity {
                 } else {
                     opts.lockPinHash = currentOptsRef[0] != null ? currentOptsRef[0].lockPinHash : initOpts.lockPinHash;
                 }
+                String rawPat = lockPatternEt.getText() != null ? lockPatternEt.getText().toString().trim() : "";
+                if ("clear".equalsIgnoreCase(rawPat)) {
+                    opts.lockPatternHash = null;
+                } else if (!rawPat.isEmpty()) {
+                    if (!rawPat.matches("^[1-9](-[1-9]){1,8}$")) {
+                        Toast.makeText(this, "Pattern must be digits 1-9 joined by dashes (e.g. 1-2-5-8)", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    try {
+                        opts.lockPatternHash = Cloner.hashPinPbkdf2(rawPat);
+                    } catch (Throwable pt) {
+                        Toast.makeText(this, "Failed to hash pattern: " + pt.getMessage(), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                } else {
+                    opts.lockPatternHash = currentOptsRef[0] != null ? currentOptsRef[0].lockPatternHash : initOpts.lockPatternHash;
+                }
+                String rawOtp = lockOtpEt.getText() != null ? lockOtpEt.getText().toString().trim() : "";
+                if ("clear".equalsIgnoreCase(rawOtp)) {
+                    opts.lockOtpSecret = null;
+                    opts.lockOtpEnabled = false;
+                } else if (!rawOtp.isEmpty()) {
+                    String normOtp = rawOtp.replaceAll("\\s+", "").toUpperCase(Locale.US);
+                    if (!normOtp.matches("^[A-Z2-7]+=*$")) {
+                        Toast.makeText(this, "TOTP secret must be valid Base32 (A-Z, 2-7)", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    opts.lockOtpSecret = normOtp;
+                    opts.lockOtpEnabled = true;
+                } else {
+                    opts.lockOtpSecret = null;
+                    opts.lockOtpEnabled = currentOptsRef[0] != null ? currentOptsRef[0].lockOtpEnabled : initOpts.lockOtpEnabled;
+                }
+                int taSel = spTransitionAnim.getSelectedItemPosition();
+                opts.transitionAnim = (taSel >= 1 && taSel < transitionAnimVals.length) ? transitionAnimVals[taSel] : null;
+                String ncRaw = notifColorEt.getText() != null ? notifColorEt.getText().toString().trim() : "";
+                if (!ncRaw.isEmpty() && !ncRaw.matches("^#[0-9a-fA-F]{6}$")) {
+                    Toast.makeText(this, "Notification color must be #RRGGBB", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                opts.notifColor = ncRaw.isEmpty() ? null : ncRaw;
+                opts.notifNoVibrate = swNotifNoVibrate.isChecked();
+                int nvSel = spNotifVisibility.getSelectedItemPosition();
+                opts.notifVisibility = (nvSel >= 0 && nvSel < notifVisVals.length) ? notifVisVals[nvSel] : -99;
+                opts.inAppBrowser = swInAppBrowser.isChecked();
+                opts.enablePrefsInspector = swPrefsInspector.isChecked();
+                opts.quickSettingsTile = swQuickTile.isChecked();
+                opts.directBootAware = swDirectBoot.isChecked();
+                opts.mergeSplits = swMergeSplits.isChecked();
+                opts.hookShortcuts = swHookShortcuts.isChecked();
+                opts.earlyAppComponentFactory = swEarlyAppComponentFactory.isChecked();
                 int dlSel = spDocLaunch.getSelectedItemPosition();
                 opts.documentLaunchMode = (dlSel >= 1 && dlSel < docLaunchVals.length) ? docLaunchVals[dlSel] : null;
                 opts.statusBarColor = statusBarColorEt.getText().toString().trim();
@@ -2347,12 +2763,18 @@ public class MainActivity extends Activity {
                 opts.confirmExit = swConfirmExit.isChecked();
                 opts.minimizeOnBack = swMinimizeBack.isChecked();
                 opts.exitTimerMinutes = parseNonNegInt(exitTimerEt.getText().toString().trim());
+                String exitBcRaw = exitBroadcastEt.getText().toString().trim();
+                opts.exitBroadcastAction = exitBcRaw.isEmpty() ? null : exitBcRaw;
                 opts.muteNotifications = swMuteNotifs.isChecked();
+                opts.hideNotificationDots = swHideNotifDots.isChecked();
+                opts.stripNotificationActions = swStripNotifActions.isChecked();
+                opts.muteAudioOnStart = swMuteAudioStart.isChecked();
                 opts.ignoreCrashes = swIgnoreCrashes.isChecked();
                 opts.disableStrictMode = swNoStrictMode.isChecked();
                 opts.customIconFile = pendingCustomIconFile;
                 pendingCustomIconFile = null;
                 pendingCustomIconBtn = null;
+                pendingIconPackBtn = null;
                 pendingCustomIconRefresh = null;
                 opts.webViewDebug = swWebViewDebug.isChecked();
                 opts.jvmProxy = jvmProxyEt.getText().toString().trim();
@@ -2362,14 +2784,20 @@ public class MainActivity extends Activity {
                 pendingSeedDataFile = null;
                 pendingSeedDataBtn = null;
                 saveAppOptions(app.pkg, opts);
-                if (updateTarget != null) saveAppOptions(updateTarget.pkg, opts);
+                prefs.edit().putString("app:" + app.pkg + ":batchCustomNames", batchNamesRaw).apply();
+                if (updateTarget != null) {
+                    saveAppOptions(updateTarget.pkg, opts);
+                    prefs.edit().putString("app:" + updateTarget.pkg + ":batchCustomNames", batchNamesRaw).apply();
+                }
                 appsAdapter.notifyDataSetChanged();
                 boolean exportOnly = swExportOnly.isChecked();
                 dlg.dismiss();
-                runCloneTasks(Collections.singletonList(app), nums, opts, externalApk, "", exportOnly);
-            });
+                runCloneTasks(Collections.singletonList(app), nums, opts, externalApk, "", exportOnly, batchNamesRaw);
         });
         dlg.show();
+        if (dlgWin != null) {
+            dlgWin.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+        }
     }
 
     private void cloneBatchSelected() {
@@ -2413,6 +2841,11 @@ public class MainActivity extends Activity {
 
     private void runCloneTasks(List<AppRow> apps, List<Integer> explicitNums, Cloner.Options template,
                                 File externalApk, String rangeText, boolean exportOnly) {
+        runCloneTasks(apps, explicitNums, template, externalApk, rangeText, exportOnly, "");
+    }
+
+    private void runCloneTasks(List<AppRow> apps, List<Integer> explicitNums, Cloner.Options template,
+                                File externalApk, String rangeText, boolean exportOnly, String batchCustomNames) {
         int totalTasks = 0;
         for (AppRow a : apps) {
             int nf = Math.max(1, a.highestCloneNum + 1);
@@ -2475,6 +2908,8 @@ public class MainActivity extends Activity {
             File replaceExportFile = null;
             boolean replaceHasSeed = false;
 
+            String[] batchParts = (batchCustomNames != null && !batchCustomNames.trim().isEmpty())
+                    ? batchCustomNames.split(",", -1) : null;
             outer:
             for (AppRow app : apps) {
                 int nextFree = Math.max(1, app.highestCloneNum + 1);
@@ -2482,8 +2917,11 @@ public class MainActivity extends Activity {
                         ? explicitNums
                         : parseNumbers(rangeText, nextFree, app.copies);
 
+                int batchIdx = 0;
                 for (int num : nums) {
                     if (cancelFlag.get()) break outer;
+                    final int curIdx = batchIdx++;
+                    final int oneBasedIdx = curIdx + 1;
                     final int curDone = done;
                     runOnUiThread(() -> {
                         if (uiAlive() && progress.isShowing()) {
@@ -2500,23 +2938,57 @@ public class MainActivity extends Activity {
                         Cloner.Options baseOpts = template != null ? template : loadAppOptions(app.pkg, null);
                         Cloner.Options opts = copyOptions(baseOpts);
                         opts.cloneNumber = num;
-                        if (opts.customLabel == null || opts.customLabel.isEmpty()) {
-                            opts.customLabel = app.label + " " + num;
+                        opts.displayBadgeNumber = opts.useCloneIndex ? oneBasedIdx : 0;
+                        String batchLabel = (batchParts != null && curIdx < batchParts.length)
+                                ? batchParts[curIdx].trim() : "";
+                        if (!batchLabel.isEmpty()) {
+                            opts.customLabel = batchLabel;
+                        } else if (opts.customLabel == null || opts.customLabel.isEmpty()) {
+                            opts.customLabel = app.label + " " + (opts.useCloneIndex ? oneBasedIdx : num);
                         } else if (nums.size() > 1) {
-                            opts.customLabel = opts.customLabel + " " + num;
+                            opts.customLabel = opts.customLabel + " " + (opts.useCloneIndex ? oneBasedIdx : num);
                         }
 
                         File srcBase = externalApk != null ? externalApk : new File(app.sourceDir);
                         File batchDir = new File(stageRoot, app.pkg + "_" + num + "_" + System.currentTimeMillis());
                         batchDir.mkdirs();
 
+                        File mergedTemp = null;
+                        boolean mergedSplits = false;
+                        List<String> mergeWarnings = new ArrayList<>();
+                        if (opts.mergeSplits && externalApk == null && app.splitDirs != null && app.splitDirs.length > 0) {
+                            String targetAbi = (opts.keepAbi != null && !opts.keepAbi.isEmpty()) ? opts.keepAbi : null;
+                            if (targetAbi == null && opts.keepDeviceAbiOnly) {
+                                String[] abis = android.os.Build.SUPPORTED_ABIS;
+                                if (abis != null && abis.length > 0) targetAbi = abis[0];
+                            }
+                            List<File> splitFiles = new ArrayList<>();
+                            for (String spPath : app.splitDirs) {
+                                File spSrc = new File(spPath);
+                                if (targetAbi != null && Cloner.shouldSkipAbiSplit(spSrc, targetAbi)) continue;
+                                splitFiles.add(spSrc);
+                            }
+                            mergedTemp = new File(batchDir, "merged_src.apk");
+                            Cloner.mergeSplitApks(srcBase, splitFiles, mergedTemp, mergeWarnings);
+                            srcBase = mergedTemp;
+                            mergedSplits = true;
+                        }
                         File outBase = new File(batchDir, "base.apk");
-                        Cloner.Result res = Cloner.clone(this, srcBase, outBase, opts);
+                        Cloner.Result res;
+                        try {
+                            res = Cloner.clone(this, srcBase, outBase, opts);
+                        } finally {
+                            if (mergedTemp != null && mergedTemp.exists()) mergedTemp.delete();
+                        }
+                        if (!mergeWarnings.isEmpty()) res.warnings.addAll(mergeWarnings);
+                        if (opts.lockOtpSecret != null && !opts.lockOtpSecret.isEmpty()) {
+                            pendingOtpProvision.put(res.newPackage, opts.lockOtpSecret);
+                        }
                         saveAppOptions(res.newPackage, opts);
                         List<File> installFiles = new ArrayList<>();
                         installFiles.add(res.file);
 
-                        if (externalApk == null && app.splitDirs != null) {
+                        if (!mergedSplits && externalApk == null && app.splitDirs != null) {
                             String targetAbi = (opts.keepAbi != null && !opts.keepAbi.isEmpty()) ? opts.keepAbi : null;
                             if (targetAbi == null && opts.keepDeviceAbiOnly) {
                                 String[] abis = android.os.Build.SUPPORTED_ABIS;
@@ -2758,6 +3230,40 @@ public class MainActivity extends Activity {
         o.clipboardTimeoutSec = src.clipboardTimeoutSec;
         o.disableCustomTabs = src.disableCustomTabs;
         o.documentLaunchMode = src.documentLaunchMode;
+        o.useCloneIndex = src.useCloneIndex;
+        o.displayBadgeNumber = src.displayBadgeNumber;
+        o.flattenAdaptiveIcon = src.flattenAdaptiveIcon;
+        o.forceDarkMode = src.forceDarkMode;
+        o.displayCutoutMode = src.displayCutoutMode;
+        o.freeformWindow = src.freeformWindow;
+        o.customStripPermissions = src.customStripPermissions;
+        o.forceCopyText = src.forceCopyText;
+        o.disableShareActions = src.disableShareActions;
+        o.decoyCalculator = src.decoyCalculator;
+        o.hideNotificationDots = src.hideNotificationDots;
+        o.stripNotificationActions = src.stripNotificationActions;
+        o.muteAudioOnStart = src.muteAudioOnStart;
+        o.restoreSeedOnStart = src.restoreSeedOnStart;
+        o.deleteOnExitPaths = src.deleteOnExitPaths;
+        o.requestAllFilesAccess = src.requestAllFilesAccess;
+        o.autoStartOnBoot = src.autoStartOnBoot;
+        o.exitBroadcastAction = src.exitBroadcastAction;
+        o.tvLeanbackSupport = src.tvLeanbackSupport;
+        o.lowMemoryMode = src.lowMemoryMode;
+        o.transitionAnim = src.transitionAnim;
+        o.lockPatternHash = src.lockPatternHash;
+        o.lockOtpEnabled = src.lockOtpEnabled;
+        o.lockOtpSecret = null;
+        o.notifColor = src.notifColor;
+        o.notifNoVibrate = src.notifNoVibrate;
+        o.notifVisibility = src.notifVisibility;
+        o.inAppBrowser = src.inAppBrowser;
+        o.enablePrefsInspector = src.enablePrefsInspector;
+        o.quickSettingsTile = src.quickSettingsTile;
+        o.directBootAware = src.directBootAware;
+        o.mergeSplits = src.mergeSplits;
+        o.hookShortcuts = src.hookShortcuts;
+        o.earlyAppComponentFactory = src.earlyAppComponentFactory;
         if (src.iconRoles != null) o.iconRoles = new java.util.LinkedHashMap<>(src.iconRoles);
         return o;
     }
@@ -2920,9 +3426,15 @@ public class MainActivity extends Activity {
         pwConfirmEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         box.addView(pwEt);
         box.addView(pwConfirmEt);
+        android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        boolean deviceSecure = km != null && km.isDeviceSecure();
+        String msg = "Choose a strong password to encrypt your clone-signing key backup. Keep it safe so future installs can upgrade existing clones in-place.";
+        if (!deviceSecure) {
+            msg += "\n\nNote: No device screen lock is configured; this password is the sole protection for the exported key.";
+        }
         AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("Export Clone Key (.p12)")
-                .setMessage("Choose a strong password to encrypt your clone-signing key backup. Keep it safe so future installs can upgrade existing clones in-place.")
+                .setMessage(msg)
                 .setView(box)
                 .setPositiveButton("Save .p12", (d, w) -> {
                     String pw = pwEt.getText() != null ? pwEt.getText().toString() : "";
@@ -3730,7 +4242,7 @@ public class MainActivity extends Activity {
                 .append("1. Enable Notifications for ").append(cr.label).append(".\n")
                 .append("2. Set Battery to Unrestricted so Android/OEM Doze doesn't stop background push services.\n\n")
                 .append("Note: Rebuilt clones auto-rebase notification icons/sounds and prompt for Android 13+ notification permission. ")
-                .append("Apps relying strictly on Google FCM with API keys locked to the original package/SHA-1 cannot receive FCM pushes in a renamed clone without root/microG.");
+                .append("Apps relying strictly on cloud push services with API keys locked to the original package/SHA-1 cannot receive cloud pushes in a renamed clone without root or an alternate push provider.");
 
         new AlertDialog.Builder(MainActivity.this)
                 .setTitle("Notifications & Push: " + cr.label)
@@ -3745,11 +4257,77 @@ public class MainActivity extends Activity {
                                 Uri.parse("package:" + cr.pkg)));
                     }
                 })
-                .setNeutralButton("Battery & App Info", (d, w) ->
+                .setNeutralButton("Battery Saver Settings", (d, w) -> {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Throwable ignored) {
                         startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:" + cr.pkg))))
+                                Uri.parse("package:" + cr.pkg)));
+                    }
+                })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private void showCodeBoxDialog(String title, String content, String clipLabel, String shareSubject) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int outerPad = dp(16);
+        root.setPadding(outerPad, outerPad, outerPad, outerPad);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.bg_code_box);
+        TextView tv = new TextView(this);
+        int cardPad = dp(12);
+        tv.setPadding(cardPad, cardPad, cardPad, cardPad);
+        tv.setLineSpacing(0f, 1.18f);
+        tv.setText(content);
+        tv.setTextSize(11f);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setTextColor(getColor(R.color.text_primary));
+        card.addView(tv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(card, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(root)
+                .setNegativeButton("Copy", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText(clipLabel, content));
+                        Toast.makeText(this, clipLabel + " copied", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNeutralButton("Share", (d, w) -> {
+                    Intent s = new Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, shareSubject)
+                            .putExtra(Intent.EXTRA_TEXT, content);
+                    startActivity(Intent.createChooser(s, "Share " + clipLabel));
+                })
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private String readProviderText(Uri uri, int maxBytes) throws Exception {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IllegalStateException("Endpoint unavailable");
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int r;
+            while (total < maxBytes && (r = in.read(buf, 0, Math.min(buf.length, maxBytes - total))) > 0) {
+                baos.write(buf, 0, r);
+                total += r;
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+        }
     }
 
     private void showCloneCrashLog(CloneRow cr) {
@@ -3758,15 +4336,8 @@ public class MainActivity extends Activity {
             String text;
             try {
                 Uri uri = Uri.parse("content://" + cr.pkg + ".openappcc.bootstrap/crash");
-                try (InputStream in = getContentResolver().openInputStream(uri)) {
-                    if (in == null) throw new IllegalStateException("No crash log available");
-                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int r;
-                    while ((r = in.read(buf)) > 0) baos.write(buf, 0, r);
-                    text = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
-                    if (text.isEmpty()) text = "Crash log is empty.";
-                }
+                text = readProviderText(uri, 512 * 1024);
+                if (text.isEmpty()) text = "Crash log is empty.";
             } catch (Throwable t) {
                 text = "No crash log available for " + cr.label + ".\n(" + t.getMessage() + ")";
             }
@@ -3774,51 +4345,595 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 safeDismiss(busy);
                 if (!uiAlive()) return;
-                LinearLayout root = new LinearLayout(this);
-                root.setOrientation(LinearLayout.VERTICAL);
-                int outerPad = dp(16);
-                root.setPadding(outerPad, outerPad, outerPad, outerPad);
-
-                LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setBackgroundResource(R.drawable.bg_code_box);
-                TextView tv = new TextView(this);
-                int cardPad = dp(12);
-                tv.setPadding(cardPad, cardPad, cardPad, cardPad);
-                tv.setLineSpacing(0f, 1.18f);
-                tv.setText(logText);
-                tv.setTextSize(11f);
-                tv.setTypeface(Typeface.MONOSPACE);
-                tv.setTextIsSelectable(true);
-                tv.setTextColor(getColor(R.color.text_primary));
-                card.addView(tv, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                ScrollView sv = new ScrollView(this);
-                sv.addView(card, new ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                root.addView(sv, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                new AlertDialog.Builder(this)
-                        .setTitle("Crash Log: " + cr.label)
-                        .setView(root)
-                        .setNegativeButton("Copy", (d, w) -> {
-                            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                            if (cm != null) {
-                                cm.setPrimaryClip(ClipData.newPlainText("Crash Log", logText));
-                                Toast.makeText(this, "Crash log copied", Toast.LENGTH_SHORT).show();
-                            }
-                        })
-                        .setNeutralButton("Share", (d, w) -> {
-                            Intent s = new Intent(Intent.ACTION_SEND)
-                                    .setType("text/plain")
-                                    .putExtra(Intent.EXTRA_SUBJECT, "Crash Log: " + cr.label)
-                                    .putExtra(Intent.EXTRA_TEXT, logText);
-                            startActivity(Intent.createChooser(s, "Share crash log"));
-                        })
-                        .setPositiveButton("Close", null)
-                        .show();
+                showCodeBoxDialog("Crash Log: " + cr.label, logText, "Crash Log", "Crash Log: " + cr.label);
             });
         });
+    }
+
+    private void provisionCloneOtp(String clonePkg, String base32Secret, boolean silent) {
+        worker.execute(() -> {
+            String err = null;
+            byte[] payload = (base32Secret != null ? base32Secret.trim() : "").getBytes(StandardCharsets.UTF_8);
+            try {
+                Uri uri = Uri.parse("content://" + clonePkg + ".openappcc.bootstrap/otp");
+                try (OutputStream os = getContentResolver().openOutputStream(uri, "w")) {
+                    if (os == null) throw new java.io.IOException("Provider returned null stream");
+                    os.write(payload);
+                    os.flush();
+                }
+                pendingOtpProvision.remove(clonePkg);
+            } catch (Throwable t) {
+                err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+            } finally {
+                Arrays.fill(payload, (byte) 0);
+            }
+            final String finalErr = err;
+            runOnUiThread(() -> {
+                if (!uiAlive()) return;
+                if (finalErr == null) {
+                    boolean cleared = base32Secret == null || base32Secret.trim().isEmpty()
+                            || "clear".equalsIgnoreCase(base32Secret.trim());
+                    Toast.makeText(this,
+                            cleared ? ("TOTP lock cleared for " + clonePkg) : ("TOTP secret sealed in " + clonePkg),
+                            Toast.LENGTH_SHORT).show();
+                } else if (!silent) {
+                    Toast.makeText(this, "OTP provisioning failed: " + finalErr, Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
+    private void showProvisionOtpDialog(CloneRow cr) {
+        EditText et = new EditText(this);
+        et.setHint("Base32 secret (A-Z, 2-7) or 'clear'");
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        int pad = dp(16);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, dp(8), pad, dp(4));
+        box.addView(et);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Provision TOTP Lock: " + cr.label)
+                .setMessage("Seals the authenticator secret inside " + cr.pkg + "'s hardware-backed AndroidKeyStore vault (never written to manifest).")
+                .setView(box)
+                .setPositiveButton("Seal Secret", (d, w) -> {
+                    String raw = et.getText() != null ? et.getText().toString().trim() : "";
+                    if ("clear".equalsIgnoreCase(raw)) {
+                        provisionCloneOtp(cr.pkg, "CLEAR", false);
+                        return;
+                    }
+                    String norm = raw.replaceAll("\\s+", "").toUpperCase(Locale.US);
+                    if (norm.isEmpty() || !norm.matches("^[A-Z2-7]+=*$")) {
+                        Toast.makeText(this, "TOTP secret must be valid Base32 (A-Z, 2-7)", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    provisionCloneOtp(cr.pkg, norm, false);
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setFlags(
+                    WindowManager.LayoutParams.FLAG_SECURE,
+                    WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        dlg.show();
+    }
+
+    private void showCloneCapabilities(CloneRow cr) {
+        AlertDialog busy = showBusyDialog("Clone Capabilities", "Querying " + cr.label + "\u2026");
+        worker.execute(() -> {
+            org.json.JSONObject parsed = null;
+            String err = null;
+            try {
+                Uri uri = Uri.parse("content://" + cr.pkg + ".openappcc.bootstrap/capabilities");
+                String raw = readProviderText(uri, 8192);
+                if (raw.isEmpty()) throw new java.io.IOException("Empty capabilities response");
+                parsed = new org.json.JSONObject(raw);
+                cloneCapsCache.put(cr.pkg, parsed);
+            } catch (Throwable t) {
+                err = t.getMessage() != null ? t.getMessage() : "unavailable";
+            }
+            final org.json.JSONObject caps = parsed;
+            final String finalErr = err;
+            runOnUiThread(() -> {
+                safeDismiss(busy);
+                if (!uiAlive()) return;
+                if (caps == null) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Clone Capabilities: " + cr.label)
+                            .setMessage("Unable to query /capabilities.\nUpgrade this clone to v1.9.0+ to enable capability reporting.\n\n(" + finalErr + ")")
+                            .setPositiveButton("Close", null)
+                            .show();
+                    return;
+                }
+                int proto = caps.optInt("protocol", 0);
+                String origPkg = caps.optString("origPkg", cr.origPkg != null ? cr.origPkg : "");
+                boolean prefsOn = caps.optBoolean("prefsInspector", false);
+                boolean otpProv = caps.optBoolean("otpProvisioned", false);
+                boolean unlocked = caps.optBoolean("userUnlocked", false);
+                String endpoints = caps.optJSONArray("endpoints") != null
+                        ? caps.optJSONArray("endpoints").toString() : "[]";
+                String msg = "Protocol: v" + proto
+                        + "\nPackage: " + caps.optString("pkg", cr.pkg)
+                        + "\nOriginal: " + origPkg
+                        + "\nEndpoints: " + endpoints
+                        + "\nPrefs Inspector: " + (prefsOn ? "Enabled" : "Disabled")
+                        + "\nTOTP Vault: " + (otpProv ? "Provisioned" : "Not provisioned")
+                        + "\nUser Storage: " + (unlocked ? "Unlocked" : "Locked");
+                AlertDialog.Builder b = new AlertDialog.Builder(this)
+                        .setTitle("Clone Capabilities: " + cr.label)
+                        .setMessage(msg)
+                        .setNeutralButton("Live Logcat", (d, w) -> showCloneLiveLogcat(cr))
+                        .setNegativeButton("Close", null);
+                if (prefsOn) {
+                    b.setPositiveButton("Inspect Prefs / DB", (d, w) -> showClonePrefsInspector(cr));
+                }
+                b.show();
+            });
+        });
+    }
+
+    private void showCloneLiveLogcat(CloneRow cr) {
+        AlertDialog busy = showBusyDialog("Live Logcat", "Reading logcat for " + cr.label + "\u2026");
+        worker.execute(() -> {
+            String text;
+            try {
+                Uri uri = Uri.parse("content://" + cr.pkg + ".openappcc.bootstrap/logcat");
+                text = readProviderText(uri, 512 * 1024);
+                if (text.isEmpty()) text = "Logcat output is empty.";
+            } catch (Throwable t) {
+                text = "No live logcat available for " + cr.label + ".\n(" + t.getMessage() + ")";
+            }
+            final String logText = text;
+            runOnUiThread(() -> {
+                safeDismiss(busy);
+                if (!uiAlive()) return;
+                showCodeBoxDialog("Live Logcat: " + cr.label, logText, "Live Logcat", "Live Logcat: " + cr.label);
+            });
+        });
+    }
+
+    private void showClonePrefsInspector(CloneRow cr) {
+        AlertDialog busy = showBusyDialog("Inspect Prefs / DB", "Reading sandbox summary for " + cr.label + "\u2026");
+        worker.execute(() -> {
+            String text;
+            try {
+                Uri uri = Uri.parse("content://" + cr.pkg + ".openappcc.bootstrap/prefs");
+                String raw = readProviderText(uri, 2 * 1024 * 1024);
+                if (raw.isEmpty()) {
+                    text = "Prefs/DB summary is empty.";
+                } else {
+                    try {
+                        text = new org.json.JSONObject(raw).toString(2);
+                    } catch (Throwable ignored) {
+                        text = raw;
+                    }
+                }
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null ? t.getMessage() : "unavailable";
+                if (msg.toLowerCase(Locale.US).contains("disabled")) {
+                    text = "Prefs/DB Inspector is disabled for " + cr.label + ".\n"
+                            + "Enable it in Edit \u2192 Storage & Data and upgrade this clone.";
+                } else {
+                    text = "Unable to read prefs/DB summary for " + cr.label + ".\n(" + msg + ")";
+                }
+            }
+            final String summary = text;
+            runOnUiThread(() -> {
+                safeDismiss(busy);
+                if (!uiAlive()) return;
+                showCodeBoxDialog("Prefs / DB: " + cr.label, summary, "Prefs / DB", "Prefs / DB: " + cr.label);
+            });
+        });
+    }
+
+    private void promptUnlockSettings() {
+        android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        if (km != null && km.isDeviceSecure()) {
+            try {
+                android.hardware.biometrics.BiometricPrompt.Builder b =
+                        new android.hardware.biometrics.BiometricPrompt.Builder(this)
+                                .setTitle("Unlock Settings")
+                                .setSubtitle("Confirm your device lock to open Settings");
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    b.setAllowedAuthenticators(
+                            android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                    | android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+                } else {
+                    b.setDeviceCredentialAllowed(true);
+                }
+                b.build().authenticate(
+                        new android.os.CancellationSignal(),
+                        getMainExecutor(),
+                        new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
+                                runOnUiThread(() -> {
+                                    if (!uiAlive()) return;
+                                    settingsUnlocked = true;
+                                    selectTab(3);
+                                });
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int errorCode, CharSequence errString) {
+                                runOnUiThread(() -> {
+                                    if (!uiAlive()) return;
+                                    if (errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                                            || errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED) {
+                                        return;
+                                    }
+                                    if (errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS
+                                            || errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT
+                                            || errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE) {
+                                        Intent confirm = km.createConfirmDeviceCredentialIntent(
+                                                "Unlock Settings",
+                                                "Confirm your device lock to open Settings");
+                                        if (confirm != null) {
+                                            startActivityForResult(confirm, REQ_CONFIRM_SETTINGS_LOCK);
+                                            return;
+                                        }
+                                    }
+                                    Toast.makeText(MainActivity.this, "Authentication failed: " + errString, Toast.LENGTH_SHORT).show();
+                                });
+                            }
+                        });
+                return;
+            } catch (Throwable ignored) {
+                Intent confirm = km.createConfirmDeviceCredentialIntent(
+                        "Unlock Settings",
+                        "Confirm your device lock to open Settings");
+                if (confirm != null) {
+                    startActivityForResult(confirm, REQ_CONFIRM_SETTINGS_LOCK);
+                    return;
+                }
+            }
+        }
+        String savedHash = prefs.getString("settingsLockPinHash", null);
+        if (savedHash != null && !savedHash.isEmpty()) {
+            showVerifySettingsPinDialog(savedHash);
+        } else {
+            showSetSettingsPinDialog(null);
+        }
+    }
+
+    private void showSetSettingsPinDialog(Switch toggleSw) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16);
+        box.setPadding(pad, dp(8), pad, dp(4));
+        EditText pinEt = new EditText(this);
+        pinEt.setHint("Manager PIN (min 4 chars)");
+        pinEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText confirmEt = new EditText(this);
+        confirmEt.setHint("Confirm Manager PIN");
+        confirmEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(pinEt);
+        box.addView(confirmEt);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Set Settings Lock PIN")
+                .setMessage("No device lock is configured. Create a manager PIN to protect the Settings tab.")
+                .setView(box)
+                .setPositiveButton("Save PIN", (d, w) -> {
+                    String p1 = pinEt.getText() != null ? pinEt.getText().toString().trim() : "";
+                    String p2 = confirmEt.getText() != null ? confirmEt.getText().toString().trim() : "";
+                    if (p1.length() < 4 || !p1.equals(p2)) {
+                        if (toggleSw != null) toggleSw.setChecked(false);
+                        Toast.makeText(this, p1.length() < 4 ? "PIN must be at least 4 characters" : "PINs do not match", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    worker.execute(() -> {
+                        try {
+                            String hash = Cloner.hashPinPbkdf2(p1);
+                            prefs.edit().putString("settingsLockPinHash", hash)
+                                    .putBoolean("defLockSettings", true).apply();
+                            runOnUiThread(() -> {
+                                if (!uiAlive()) return;
+                                settingsUnlocked = true;
+                                if (toggleSw == null) selectTab(3);
+                                Toast.makeText(this, "Settings Lock PIN saved", Toast.LENGTH_SHORT).show();
+                            });
+                        } catch (Throwable t) {
+                            runOnUiThread(() -> {
+                                if (!uiAlive()) return;
+                                if (toggleSw != null) toggleSw.setChecked(false);
+                                Toast.makeText(this, "Failed to save PIN: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                            });
+                        }
+                    });
+                })
+                .setNegativeButton("Cancel", (d, w) -> {
+                    if (toggleSw != null) toggleSw.setChecked(false);
+                })
+                .setOnCancelListener(d -> {
+                    if (toggleSw != null) toggleSw.setChecked(false);
+                })
+                .create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setFlags(
+                    WindowManager.LayoutParams.FLAG_SECURE,
+                    WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        dlg.show();
+    }
+
+    private static final int SETTINGS_LOCK_MAX_FAILS = 5;
+    private static final long SETTINGS_LOCK_BASE_COOLDOWN_MS = 30_000L;
+    private static final long SETTINGS_LOCK_MAX_COOLDOWN_MS = 30L * 60_000L;
+
+    private long getSettingsLockCooldownRemainingMs() {
+        long now = System.currentTimeMillis();
+        long until = prefs.getLong("settingsLockUntilMs", 0L);
+        if (until > now + SETTINGS_LOCK_MAX_COOLDOWN_MS) {
+            until = now + SETTINGS_LOCK_MAX_COOLDOWN_MS;
+            prefs.edit().putLong("settingsLockUntilMs", until).apply();
+        }
+        return until > now ? (until - now) : 0L;
+    }
+
+    private long recordSettingsLockFailure() {
+        int fails = prefs.getInt("settingsLockFailCount", 0) + 1;
+        SharedPreferences.Editor ed = prefs.edit().putInt("settingsLockFailCount", fails);
+        long cooldown = 0L;
+        if (fails >= SETTINGS_LOCK_MAX_FAILS) {
+            int shift = Math.min(fails - SETTINGS_LOCK_MAX_FAILS, 6);
+            cooldown = Math.min(SETTINGS_LOCK_BASE_COOLDOWN_MS << shift, SETTINGS_LOCK_MAX_COOLDOWN_MS);
+            ed.putLong("settingsLockUntilMs", System.currentTimeMillis() + cooldown);
+        }
+        ed.apply();
+        return cooldown;
+    }
+
+    private void resetSettingsLockFailures() {
+        prefs.edit().remove("settingsLockFailCount").remove("settingsLockUntilMs").apply();
+    }
+
+    private void showVerifySettingsPinDialog(String savedHash) {
+        long initialRem = getSettingsLockCooldownRemainingMs();
+        if (initialRem > 0L) {
+            Toast.makeText(this, "Locked. Try again in " + ((initialRem + 999L) / 1000L) + "s", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16);
+        box.setPadding(pad, dp(8), pad, dp(4));
+        EditText pinEt = new EditText(this);
+        pinEt.setHint("Enter Manager PIN");
+        pinEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(pinEt);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Unlock Settings")
+                .setView(box)
+                .setPositiveButton("Unlock", (d, w) -> {
+                    long rem = getSettingsLockCooldownRemainingMs();
+                    if (rem > 0L) {
+                        Toast.makeText(this, "Locked. Try again in " + ((rem + 999L) / 1000L) + "s", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    String raw = pinEt.getText() != null ? pinEt.getText().toString().trim() : "";
+                    worker.execute(() -> {
+                        boolean ok = verifyPbkdf2Pin(savedHash, raw);
+                        runOnUiThread(() -> {
+                            if (!uiAlive()) return;
+                            if (ok) {
+                                resetSettingsLockFailures();
+                                settingsUnlocked = true;
+                                selectTab(3);
+                            } else {
+                                long cd = recordSettingsLockFailure();
+                                String msg = cd > 0L
+                                        ? ("Too many attempts. Locked for " + ((cd + 999L) / 1000L) + "s")
+                                        : "Incorrect PIN";
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    });
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setFlags(
+                    WindowManager.LayoutParams.FLAG_SECURE,
+                    WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        dlg.show();
+    }
+
+    private static boolean verifyPbkdf2Pin(String stored, String input) {
+        if (stored == null || input == null || !stored.startsWith("pbkdf2$")) return false;
+        String[] parts = stored.split("\\$");
+        if (parts.length != 4) return false;
+        char[] chars = null;
+        byte[] derived = null;
+        javax.crypto.spec.PBEKeySpec spec = null;
+        try {
+            int iter = Integer.parseInt(parts[1]);
+            if (iter < 10_000 || iter > 1_000_000) return false;
+            byte[] salt = hexToBytes(parts[2]);
+            byte[] expected = hexToBytes(parts[3]);
+            if (salt == null || expected == null || salt.length == 0 || expected.length == 0) return false;
+            chars = input.toCharArray();
+            spec = new javax.crypto.spec.PBEKeySpec(chars, salt, iter, expected.length * 8);
+            javax.crypto.SecretKeyFactory skf = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            derived = skf.generateSecret(spec).getEncoded();
+            return java.security.MessageDigest.isEqual(derived, expected);
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (chars != null) Arrays.fill(chars, '\0');
+            if (spec != null) spec.clearPassword();
+            if (derived != null) Arrays.fill(derived, (byte) 0);
+        }
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        if (hex == null || (hex.length() & 1) != 0) return null;
+        int len = hex.length() / 2;
+        byte[] out = new byte[len];
+        for (int i = 0; i < len; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+
+    private void showIconPackPicker(String appPkg, Button btnPickCustomIcon, Button btnPickIconPack,
+                                    Runnable refreshPreview, Runnable refreshBlockStates) {
+        PackageManager pm = getPackageManager();
+        String[] actions = {
+                "org.adw.launcher.THEMES",
+                "com.novalauncher.THEME",
+                "com.anddoes.launcher.THEME"
+        };
+        Map<String, String> packs = new java.util.LinkedHashMap<>();
+        for (String act : actions) {
+            try {
+                List<ResolveInfo> list = pm.queryIntentActivities(new Intent(act), 0);
+                if (list == null) continue;
+                for (ResolveInfo ri : list) {
+                    if (ri.activityInfo == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName()) || packs.containsKey(pkg)) continue;
+                    CharSequence lbl = ri.loadLabel(pm);
+                    packs.put(pkg, lbl != null && lbl.length() > 0 ? lbl.toString() : pkg);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (packs.isEmpty()) {
+            Toast.makeText(this, "No compatible icon packs installed", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<Map.Entry<String, String>> sorted = new ArrayList<>(packs.entrySet());
+        Collections.sort(sorted, (a, b) -> a.getValue().compareToIgnoreCase(b.getValue()));
+        String[] labels = new String[sorted.size()];
+        for (int i = 0; i < sorted.size(); i++) labels[i] = sorted.get(i).getValue();
+        new AlertDialog.Builder(this)
+                .setTitle("Pick Icon Pack")
+                .setItems(labels, (d, which) -> {
+                    final String packPkg = sorted.get(which).getKey();
+                    final String packLabel = sorted.get(which).getValue();
+                    AlertDialog busy = showBusyDialog("Loading Icon Pack", "Searching " + packLabel + "\u2026");
+                    worker.execute(() -> {
+                        File tmp = null;
+                        try {
+                            android.content.res.Resources packRes = pm.getResourcesForApplication(packPkg);
+                            Map<String, String> filter = null;
+                            try (InputStream in = packRes.getAssets().open("appfilter.xml")) {
+                                filter = Icon.parseIconPackAppFilter(in);
+                            } catch (Throwable ignored) {
+                            }
+                            if (filter == null || filter.isEmpty()) {
+                                int xmlId = packRes.getIdentifier("appfilter", "xml", packPkg);
+                                if (xmlId != 0) {
+                                    filter = parseAppFilterXmlRes(packRes, xmlId);
+                                }
+                            }
+                            if (filter == null || filter.isEmpty()) {
+                                throw new IllegalStateException("Icon pack has no readable appfilter.xml");
+                            }
+                            String targetComp = null;
+                            Intent launch = pm.getLaunchIntentForPackage(appPkg);
+                            if (launch != null && launch.getComponent() != null) {
+                                targetComp = launch.getComponent().getPackageName() + "/" + launch.getComponent().getClassName();
+                            }
+                            String drawName = targetComp != null ? filter.get(targetComp) : null;
+                            if (drawName == null && targetComp != null) {
+                                for (Map.Entry<String, String> e : filter.entrySet()) {
+                                    if (targetComp.equalsIgnoreCase(e.getKey())) {
+                                        drawName = e.getValue();
+                                        break;
+                                    }
+                                }
+                            }
+                            if (drawName == null) {
+                                String prefix = appPkg + "/";
+                                for (Map.Entry<String, String> e : filter.entrySet()) {
+                                    if (e.getKey().startsWith(prefix)) {
+                                        drawName = e.getValue();
+                                        break;
+                                    }
+                                }
+                            }
+                            if (drawName == null || drawName.isEmpty()) {
+                                throw new IllegalStateException("No matching icon found for " + appPkg);
+                            }
+                            int drId = packRes.getIdentifier(drawName, "drawable", packPkg);
+                            if (drId == 0) drId = packRes.getIdentifier(drawName, "mipmap", packPkg);
+                            if (drId == 0) {
+                                throw new IllegalStateException("Drawable '" + drawName + "' not found in " + packLabel);
+                            }
+                            Drawable dr = packRes.getDrawable(drId, null);
+                            if (dr == null) throw new IllegalStateException("Could not load drawable '" + drawName + "'");
+                            int w = dr.getIntrinsicWidth();
+                            int h = dr.getIntrinsicHeight();
+                            int size = (w > 0 && h > 0) ? Math.max(192, Math.min(512, Math.max(w, h))) : 256;
+                            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                            android.graphics.Canvas canvas = new android.graphics.Canvas(bmp);
+                            dr.setBounds(0, 0, size, size);
+                            dr.draw(canvas);
+                            tmp = new File(getCacheDir(), "picked_icon_pack_" + System.currentTimeMillis() + ".png");
+                            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                            }
+                            bmp.recycle();
+                            final File ready = tmp;
+                            runOnUiThread(() -> {
+                                safeDismiss(busy);
+                                if (!uiAlive() || pendingCustomIconBtn != btnPickCustomIcon) {
+                                    cleanupTempPickedSeed(ready);
+                                    return;
+                                }
+                                if (pendingCustomIconFile != null) cleanupTempPickedSeed(pendingCustomIconFile);
+                                pendingCustomIconFile = ready;
+                                btnPickCustomIcon.setText("Custom Icon Image: Selected (tap to clear)");
+                                btnPickIconPack.setText("Icon Pack: " + packLabel);
+                                refreshPreview.run();
+                                refreshBlockStates.run();
+                                Toast.makeText(this, "Loaded icon from " + packLabel, Toast.LENGTH_SHORT).show();
+                            });
+                        } catch (Throwable t) {
+                            if (tmp != null) tmp.delete();
+                            final String msg = t.getMessage() != null ? t.getMessage() : "failed";
+                            runOnUiThread(() -> {
+                                safeDismiss(busy);
+                                if (!uiAlive()) return;
+                                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                            });
+                        }
+                    });
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private static Map<String, String> parseAppFilterXmlRes(android.content.res.Resources res, int xmlId) {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        android.content.res.XmlResourceParser xrp = res.getXml(xmlId);
+        try {
+            int ev = xrp.getEventType();
+            while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (ev == org.xmlpull.v1.XmlPullParser.START_TAG && "item".equals(xrp.getName())) {
+                    String comp = xrp.getAttributeValue(null, "component");
+                    String draw = xrp.getAttributeValue(null, "drawable");
+                    if (comp != null && draw != null && !draw.trim().isEmpty()) {
+                        String key = comp.trim();
+                        if (key.startsWith("ComponentInfo{") && key.endsWith("}")) {
+                            key = key.substring("ComponentInfo{".length(), key.length() - 1).trim();
+                        }
+                        if (!key.isEmpty()) out.put(key, draw.trim());
+                    }
+                }
+                ev = xrp.next();
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            xrp.close();
+        }
+        return out;
     }
 
     private void openApkPicker() {
@@ -3941,6 +5056,13 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_CONFIRM_EXPORT_KEY) {
             if (resultCode == RESULT_OK && uiAlive()) {
                 showExportCloneKeyPasswordDialog();
+            }
+            return;
+        }
+        if (requestCode == REQ_CONFIRM_SETTINGS_LOCK) {
+            if (resultCode == RESULT_OK && uiAlive()) {
+                settingsUnlocked = true;
+                selectTab(3);
             }
             return;
         }
@@ -4210,7 +5332,11 @@ public class MainActivity extends Activity {
                         if (pendingCustomIconBtn != null) {
                             pendingCustomIconBtn.setText("Custom Icon Image: Selected (tap to clear)");
                         }
+                        if (pendingIconPackBtn != null) {
+                            pendingIconPackBtn.setText("Load From Installed Icon Pack\u2026");
+                        }
                         if (pendingCustomIconRefresh != null) pendingCustomIconRefresh.run();
+                        if (pendingStudioRefreshCounts != null) pendingStudioRefreshCounts.run();
                         Toast.makeText(this, "Custom icon ready", Toast.LENGTH_SHORT).show();
                     });
                 } catch (Throwable t) {
@@ -4244,6 +5370,7 @@ public class MainActivity extends Activity {
                         if (pendingSeedDataBtn != null) {
                             pendingSeedDataBtn.setText("Initial App Data (.zip): Selected (tap to clear)");
                         }
+                        if (pendingStudioRefreshCounts != null) pendingStudioRefreshCounts.run();
                         Toast.makeText(this, "Seed data archive ready", Toast.LENGTH_SHORT).show();
                     });
                 } catch (Throwable t) {
@@ -4670,17 +5797,23 @@ public class MainActivity extends Activity {
     }
 
     static final class StudioBlock {
+        final View wrap;
         final View header;
         final LinearLayout body;
-        final TextView countPill, chevron;
+        final TextView countPill, chevron, tab;
+        final String tabLabel;
         final boolean defaultExpanded;
         boolean expanded;
 
-        StudioBlock(View header, LinearLayout body, TextView countPill, TextView chevron, boolean defaultExpanded) {
+        StudioBlock(View wrap, View header, LinearLayout body, TextView countPill, TextView chevron,
+                    TextView tab, String tabLabel, boolean defaultExpanded) {
+            this.wrap = wrap;
             this.header = header;
             this.body = body;
             this.countPill = countPill;
             this.chevron = chevron;
+            this.tab = tab;
+            this.tabLabel = tabLabel;
             this.defaultExpanded = defaultExpanded;
             this.expanded = defaultExpanded;
         }
@@ -4688,6 +5821,44 @@ public class MainActivity extends Activity {
         void setExpanded(boolean open) {
             body.setVisibility(open ? View.VISIBLE : View.GONE);
             chevron.setText(open ? "\u25be" : "\u25b8");
+        }
+    }
+
+    private static void attachLiveCountListeners(View root, Set<Integer> skipIds,
+                                                 boolean[] applyingControls, Runnable onChanged) {
+        if (root == null) return;
+        int id = root.getId();
+        if (id != View.NO_ID && skipIds.contains(id)) return;
+        if (root instanceof Switch) {
+            ((Switch) root).setOnCheckedChangeListener((b, c) -> {
+                if (!applyingControls[0]) onChanged.run();
+            });
+            return;
+        }
+        if (root instanceof Spinner) {
+            ((Spinner) root).setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long rowId) {
+                    if (!applyingControls[0]) onChanged.run();
+                }
+                @Override public void onNothingSelected(AdapterView<?> parent) {}
+            });
+            return;
+        }
+        if (root instanceof EditText) {
+            ((EditText) root).addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    if (!applyingControls[0]) onChanged.run();
+                }
+            });
+            return;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                attachLiveCountListeners(vg.getChildAt(i), skipIds, applyingControls, onChanged);
+            }
         }
     }
 
@@ -4712,12 +5883,16 @@ public class MainActivity extends Activity {
     }
 
     private boolean isControlRowActive(View v, Cloner.Options baseDef, int defaultScaleIdx,
-                                       String lockPinHash, boolean hasCustomIcon, boolean hasSeed) {
+                                       String lockPinHash, String lockPatternHash, boolean lockOtpEnabled,
+                                       boolean hasCustomIcon, boolean hasSeed) {
         int id = v.getId();
         if (id == R.id.btnPickCustomIcon) return hasCustomIcon;
+        if (id == R.id.btnPickIconPack) return false;
         if (id == R.id.btnPickSeedData) return hasSeed;
         if (id == R.id.btnResetAppDefaults) return false;
         if (id == R.id.dlgLockPin) return lockPinHash != null && !lockPinHash.isEmpty();
+        if (id == R.id.dlgLockPattern) return lockPatternHash != null && !lockPatternHash.isEmpty();
+        if (id == R.id.dlgLockOtp) return lockOtpEnabled;
         if (v instanceof Switch) {
             Switch sw = (Switch) v;
             return sw.isChecked();
@@ -4736,21 +5911,22 @@ public class MainActivity extends Activity {
                 if (cid == R.id.sbBrightness) return ((SeekBar) c).getProgress() != 0;
                 if (cid == R.id.sbFontScale) return ((SeekBar) c).getProgress() != 25;
                 if (c instanceof Spinner) return ((Spinner) c).getSelectedItemPosition() != 0;
-                if (isControlRowActive(c, baseDef, defaultScaleIdx, lockPinHash, hasCustomIcon, hasSeed)) return true;
+                if (isControlRowActive(c, baseDef, defaultScaleIdx, lockPinHash, lockPatternHash, lockOtpEnabled, hasCustomIcon, hasSeed)) return true;
             }
         }
         return false;
     }
 
     private int countActiveInBlock(LinearLayout container, Cloner.Options baseDef, int defaultScaleIdx,
-                                   String lockPinHash, boolean hasCustomIcon, boolean hasSeed) {
+                                   String lockPinHash, String lockPatternHash, boolean lockOtpEnabled,
+                                   boolean hasCustomIcon, boolean hasSeed) {
         int active = 0;
         for (int i = 0; i < container.getChildCount(); i++) {
             View child = container.getChildAt(i);
             Object tag = child.getTag();
             if ("sub".equals(tag) || "div".equals(tag)) continue;
             if (child.getId() == R.id.btnResetAppDefaults) continue;
-            if (isControlRowActive(child, baseDef, defaultScaleIdx, lockPinHash, hasCustomIcon, hasSeed)) {
+            if (isControlRowActive(child, baseDef, defaultScaleIdx, lockPinHash, lockPatternHash, lockOtpEnabled, hasCustomIcon, hasSeed)) {
                 active++;
             }
         }
@@ -4759,7 +5935,8 @@ public class MainActivity extends Activity {
 
     private int filterBlockRows(LinearLayout container, String query, boolean activeOnly,
                                 Cloner.Options baseDef, int defaultScaleIdx,
-                                String lockPinHash, boolean hasCustomIcon, boolean hasSeed) {
+                                String lockPinHash, String lockPatternHash, boolean lockOtpEnabled,
+                                boolean hasCustomIcon, boolean hasSeed) {
         boolean filtering = !query.isEmpty() || activeOnly;
         int n = container.getChildCount();
         if (!filtering) {
@@ -4784,7 +5961,7 @@ public class MainActivity extends Activity {
                 continue;
             }
             boolean matchQ = query.isEmpty() || collectViewText(child).toLowerCase(Locale.US).contains(query);
-            boolean matchA = !activeOnly || isControlRowActive(child, baseDef, defaultScaleIdx, lockPinHash, hasCustomIcon, hasSeed);
+            boolean matchA = !activeOnly || isControlRowActive(child, baseDef, defaultScaleIdx, lockPinHash, lockPatternHash, lockOtpEnabled, hasCustomIcon, hasSeed);
             boolean show = matchQ && matchA;
             child.setVisibility(show ? View.VISIBLE : View.GONE);
             if (show) {
@@ -5076,13 +6253,43 @@ public class MainActivity extends Activity {
 
                     File batchDir = new File(stageRoot, origApp.pkg + "_" + cr.cloneNum + "_" + System.currentTimeMillis());
                     batchDir.mkdirs();
+                    File srcBase = new File(origApp.sourceDir);
+                    File mergedTemp = null;
+                    boolean mergedSplits = false;
+                    List<String> mergeWarnings = new ArrayList<>();
+                    if (opts.mergeSplits && origApp.splitDirs != null && origApp.splitDirs.length > 0) {
+                        String targetAbi = (opts.keepAbi != null && !opts.keepAbi.isEmpty()) ? opts.keepAbi : null;
+                        if (targetAbi == null && opts.keepDeviceAbiOnly) {
+                            String[] abis = android.os.Build.SUPPORTED_ABIS;
+                            if (abis != null && abis.length > 0) targetAbi = abis[0];
+                        }
+                        List<File> splitFiles = new ArrayList<>();
+                        for (String spPath : origApp.splitDirs) {
+                            File spSrc = new File(spPath);
+                            if (targetAbi != null && Cloner.shouldSkipAbiSplit(spSrc, targetAbi)) continue;
+                            splitFiles.add(spSrc);
+                        }
+                        mergedTemp = new File(batchDir, "merged_src.apk");
+                        Cloner.mergeSplitApks(srcBase, splitFiles, mergedTemp, mergeWarnings);
+                        srcBase = mergedTemp;
+                        mergedSplits = true;
+                    }
                     File outBase = new File(batchDir, "base.apk");
-                    Cloner.Result res = Cloner.clone(this, new File(origApp.sourceDir), outBase, opts);
+                    Cloner.Result res;
+                    try {
+                        res = Cloner.clone(this, srcBase, outBase, opts);
+                    } finally {
+                        if (mergedTemp != null && mergedTemp.exists()) mergedTemp.delete();
+                    }
+                    if (!mergeWarnings.isEmpty()) res.warnings.addAll(mergeWarnings);
+                    if (opts.lockOtpSecret != null && !opts.lockOtpSecret.isEmpty()) {
+                        pendingOtpProvision.put(res.newPackage, opts.lockOtpSecret);
+                    }
                     saveAppOptions(res.newPackage, opts);
                     List<File> installFiles = new ArrayList<>();
                     installFiles.add(res.file);
 
-                    if (origApp.splitDirs != null) {
+                    if (!mergedSplits && origApp.splitDirs != null) {
                         String targetAbi = (opts.keepAbi != null && !opts.keepAbi.isEmpty()) ? opts.keepAbi : null;
                         if (targetAbi == null && opts.keepDeviceAbiOnly) {
                             String[] abis = android.os.Build.SUPPORTED_ABIS;
@@ -5329,10 +6536,20 @@ public class MainActivity extends Activity {
                 PopupMenu menu = new PopupMenu(MainActivity.this, v);
                 menu.getMenu().add(0, 1, 0, cr.isOtherTool ? "Migrate Data" : "Data (Export / Import)");
                 if (!cr.isOtherTool) menu.getMenu().add(0, 2, 1, "Crash Log");
-                if (!cr.isOtherTool) menu.getMenu().add(0, 6, 2, "Notifications & Push");
-                menu.getMenu().add(0, 3, 3, "APK Doctor");
-                if (!hasVersionUpdate) menu.getMenu().add(0, 5, 4, "Update from APK\u2026");
-                menu.getMenu().add(0, 4, 5, "Uninstall");
+                if (!cr.isOtherTool) menu.getMenu().add(0, 7, 2, "Live Logcat");
+                if (!cr.isOtherTool) {
+                    org.json.JSONObject cachedCaps = cloneCapsCache.get(cr.pkg);
+                    boolean prefsOn = cachedCaps != null
+                            ? cachedCaps.optBoolean("prefsInspector", false)
+                            : loadAppOptions(cr.pkg).enablePrefsInspector;
+                    menu.getMenu().add(0, 8, 3, prefsOn ? "Inspect Prefs / DB" : "Inspect Prefs / DB (Off)");
+                }
+                if (!cr.isOtherTool) menu.getMenu().add(0, 9, 4, "Clone Capabilities");
+                if (!cr.isOtherTool) menu.getMenu().add(0, 10, 5, "Provision TOTP Lock");
+                if (!cr.isOtherTool) menu.getMenu().add(0, 6, 6, "Notifications & Push");
+                menu.getMenu().add(0, 3, 7, "APK Doctor");
+                if (!hasVersionUpdate) menu.getMenu().add(0, 5, 8, "Update from APK\u2026");
+                menu.getMenu().add(0, 4, 9, "Uninstall");
                 menu.setOnMenuItemClickListener(item -> {
                     int id = item.getItemId();
                     if (id == 1) {
@@ -5340,6 +6557,14 @@ public class MainActivity extends Activity {
                         else showDataDialog(cr);
                     } else if (id == 2) {
                         showCloneCrashLog(cr);
+                    } else if (id == 7) {
+                        showCloneLiveLogcat(cr);
+                    } else if (id == 8) {
+                        showClonePrefsInspector(cr);
+                    } else if (id == 9) {
+                        showCloneCapabilities(cr);
+                    } else if (id == 10) {
+                        showProvisionOtpDialog(cr);
                     } else if (id == 6) {
                         showCloneNotificationGuide(cr);
                     } else if (id == 3) {

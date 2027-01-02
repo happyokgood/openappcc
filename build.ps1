@@ -81,10 +81,15 @@ if (-not (Test-Path $releaseKeystore)) {
         $relPass = [System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
     }
     Write-Host '== generating release.p12 keystore (outside assets/)'
-    & $keytool -genkeypair -keystore $releaseKeystore -storetype PKCS12 -storepass $relPass `
-        -alias $relAlias -keypass $relPass -keyalg RSA -keysize 2048 -validity 10000 `
-        -dname 'CN=openappcc-release,O=openappcc,C=US' | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
+    $env:OPENAPPCC_TMP_REL_PASS = $relPass
+    try {
+        & $keytool -genkeypair -keystore $releaseKeystore -storetype PKCS12 -storepass:env OPENAPPCC_TMP_REL_PASS `
+            -alias $relAlias -keypass:env OPENAPPCC_TMP_REL_PASS -keyalg RSA -keysize 2048 -validity 10000 `
+            -dname 'CN=openappcc-release,O=openappcc,C=US' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
+    } finally {
+        Remove-Item Env:OPENAPPCC_TMP_REL_PASS -ErrorAction SilentlyContinue
+    }
 } elseif (-not $relPass) {
     throw 'RELEASE_KS_PASS environment variable is required when reusing an existing release.p12'
 }
@@ -137,14 +142,19 @@ if (& $do 'javac') {
     $escAlias = $ksAlias.Replace('\', '\\').Replace('"', '\"')
     $escPass = $ksPass.Replace('\', '\\').Replace('"', '\"')
     $cfgSrc = "package io.openappcc;`nfinal class SigningConfig {`n    static final String KS_ALIAS = `"$escAlias`";`n    static final String KS_PASS = `"$escPass`";`n}`n"
-    Set-Content -Encoding UTF8 -Path (Join-Path $cfgDir 'SigningConfig.java') -Value $cfgSrc
-    $srcs = @()
-    $srcs += Get-ChildItem -Recurse -Filter *.java src | ForEach-Object { $_.FullName }
-    $srcs += Get-ChildItem -Recurse -Filter *.java "$build\gen" | ForEach-Object { $_.FullName }
-    $srcListFile = "$build\javac_sources.txt"
-    $srcs | ForEach-Object { '"' + ($_ -replace '\\', '/') + '"' } | Set-Content -Encoding ASCII $srcListFile
-    $javacArgs = @('--release', '11', '-nowarn', '-encoding', 'UTF-8', '-cp', "$androidJar;$apksignerJar", '-d', "$build\classes", "@$srcListFile")
-    Run $javac $javacArgs 'javac'
+    $cfgFile = Join-Path $cfgDir 'SigningConfig.java'
+    try {
+        Set-Content -Encoding UTF8 -Path $cfgFile -Value $cfgSrc
+        $srcs = @()
+        $srcs += Get-ChildItem -Recurse -Filter *.java src | ForEach-Object { $_.FullName }
+        $srcs += Get-ChildItem -Recurse -Filter *.java "$build\gen" | ForEach-Object { $_.FullName }
+        $srcListFile = "$build\javac_sources.txt"
+        $srcs | ForEach-Object { '"' + ($_ -replace '\\', '/') + '"' } | Set-Content -Encoding ASCII $srcListFile
+        $javacArgs = @('--release', '11', '-nowarn', '-encoding', 'UTF-8', '-cp', "$androidJar;$apksignerJar", '-d', "$build\classes", "@$srcListFile")
+        Run $javac $javacArgs 'javac'
+    } finally {
+        Remove-Item -Force $cfgFile -ErrorAction SilentlyContinue
+    }
 }
 
 if (& $do 'dex') {
@@ -171,10 +181,15 @@ if (& $do 'package') {
 if (& $do 'sign') {
     Write-Host '== sign'
     $outApk = Join-Path $here 'openappcc-release.apk'
-    Run $apksigner @('sign', '--ks', $releaseKeystore, '--ks-key-alias', $relAlias,
-        '--ks-pass', "pass:$relPass", '--key-pass', "pass:$relPass",
-        '--v1-signing-enabled', 'true', '--v2-signing-enabled', 'true', '--v3-signing-enabled', 'true',
-        '--out', $outApk, "$build\aligned.apk") 'apksigner-sign'
+    $env:OPENAPPCC_TMP_REL_PASS = $relPass
+    try {
+        Run $apksigner @('sign', '--ks', $releaseKeystore, '--ks-key-alias', $relAlias,
+            '--ks-pass', 'env:OPENAPPCC_TMP_REL_PASS', '--key-pass', 'env:OPENAPPCC_TMP_REL_PASS',
+            '--v1-signing-enabled', 'true', '--v2-signing-enabled', 'true', '--v3-signing-enabled', 'true',
+            '--out', $outApk, "$build\aligned.apk") 'apksigner-sign'
+    } finally {
+        Remove-Item Env:OPENAPPCC_TMP_REL_PASS -ErrorAction SilentlyContinue
+    }
     Write-Host '== verify'
     Run $apksigner @('verify', '--print-certs', '--verbose', $outApk) 'apksigner-verify'
     Get-Content "$build\log\apksigner-verify.out" | ForEach-Object { Write-Host "  $_" }

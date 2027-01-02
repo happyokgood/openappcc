@@ -56,6 +56,60 @@ public final class Axml {
         ATTR_ID.put("networkSecurityConfig", 0x01010527L);
         ATTR_ID.put("roundIcon", 0x0101052CL);
         ATTR_ID.put("turnScreenOn", 0x0101056AL);
+        ATTR_ID.put("theme", 0x01010000L);
+        ATTR_ID.put("manageSpaceActivity", 0x01010004L);
+        ATTR_ID.put("allowClearUserData", 0x01010005L);
+        ATTR_ID.put("required", 0x0101028EL);
+        ATTR_ID.put("readPermission", 0x01010007L);
+        ATTR_ID.put("writePermission", 0x01010008L);
+        ATTR_ID.put("protectionLevel", 0x01010009L);
+        ATTR_ID.put("permissionGroup", 0x0101000AL);
+        ATTR_ID.put("sharedUserId", 0x0101000BL);
+        ATTR_ID.put("hasCode", 0x0101000CL);
+        ATTR_ID.put("taskAffinity", 0x01010012L);
+        ATTR_ID.put("resource", 0x01010025L);
+        ATTR_ID.put("mimeType", 0x01010026L);
+        ATTR_ID.put("scheme", 0x01010027L);
+        ATTR_ID.put("host", 0x01010028L);
+        ATTR_ID.put("port", 0x01010029L);
+        ATTR_ID.put("path", 0x0101002AL);
+        ATTR_ID.put("pathPrefix", 0x0101002BL);
+        ATTR_ID.put("pathPattern", 0x0101002CL);
+        ATTR_ID.put("minSdkVersion", 0x0101020CL);
+        ATTR_ID.put("sharedUserLabel", 0x01010261L);
+        ATTR_ID.put("maxSdkVersion", 0x01010271L);
+        ATTR_ID.put("testOnly", 0x01010272L);
+        ATTR_ID.put("backupAgent", 0x0101027FL);
+        ATTR_ID.put("killAfterRestore", 0x0101029CL);
+        ATTR_ID.put("restoreAnyVersion", 0x010102BAL);
+        ATTR_ID.put("isolatedProcess", 0x010103A9L);
+        ATTR_ID.put("singleUser", 0x010103BFL);
+        ATTR_ID.put("permissionGroupFlags", 0x010103C5L);
+        ATTR_ID.put("persistableMode", 0x0101042DL);
+        ATTR_ID.put("fullBackupContent", 0x010104EBL);
+        ATTR_ID.put("autoVerify", 0x010104EEL);
+        ATTR_ID.put("directBootAware", 0x01010505L);
+        ATTR_ID.put("isolatedSplits", 0x0101054BL);
+        ATTR_ID.put("targetSandboxVersion", 0x0101054CL);
+        ATTR_ID.put("compileSdkVersion", 0x01010572L);
+        ATTR_ID.put("appComponentFactory", 0x0101057AL);
+        ATTR_ID.put("isSplitRequired", 0x01010591L);
+        ATTR_ID.put("useAppZygote", 0x01010597L);
+        ATTR_ID.put("foregroundServiceType", 0x01010599L);
+        ATTR_ID.put("zygotePreloadName", 0x0101059DL);
+        ATTR_ID.put("useEmbeddedDex", 0x0101059EL);
+        ATTR_ID.put("requestLegacyExternalStorage", 0x01010603L);
+        ATTR_ID.put("preserveLegacyExternalStorage", 0x01010614L);
+        ATTR_ID.put("dataExtractionRules", 0x0101063EL);
+        ATTR_ID.put("attributionTags", 0x01010642L);
+        ATTR_ID.put("sharedUserMaxSdkVersion", 0x0101064DL);
+        ATTR_ID.put("requiredSplitTypes", 0x0101064EL);
+        ATTR_ID.put("splitTypes", 0x0101064FL);
+        ATTR_ID.put("localeConfig", 0x0101065BL);
+        ATTR_ID.put("enableOnBackInvokedCallback", 0x0101066CL);
+        ATTR_ID.put("windowOptOutEdgeToEdgeEnforcement", 0x0101069AL);
+        ATTR_ID.put("requireContentUriPermissionFromCaller", 0x0101069BL);
+        ATTR_ID.put("allowCrossUidActivitySwitchFromBelow", 0x010106A1L);
     }
 
     public static final class Attr {
@@ -71,7 +125,20 @@ public final class Axml {
         public final List<Attr> attrs = new ArrayList<>();
     }
 
+    public static final class StyleSpan {
+        public int nameIdx;
+        public int firstChar;
+        public int lastChar;
+
+        public StyleSpan(int nameIdx, int firstChar, int lastChar) {
+            this.nameIdx = nameIdx;
+            this.firstChar = firstChar;
+            this.lastChar = lastChar;
+        }
+    }
+
     public final List<String> strings = new ArrayList<>();
+    public final List<List<StyleSpan>> styles = new ArrayList<>();
     public long[] resMap = new long[0];
     public final List<Node> nodes = new ArrayList<>();
 
@@ -99,10 +166,15 @@ public final class Axml {
         long availOffs = (long) chunkEnd - (p + 28);
         if (count < 0 || count * 4L > availOffs || count > Integer.MAX_VALUE) return out;
         if (count > 0 && (stringsStart < 28L + count * 4L || (long) p + stringsStart > chunkEnd)) return out;
-        if (styleCount > 0 && stylesStart != 0 && (stylesStart < 28L + count * 4L || (long) p + stylesStart > chunkEnd)) {
+        if (styleCount > 0 && stylesStart != 0
+                && (styleCount > Integer.MAX_VALUE
+                || count * 4L + styleCount * 4L > availOffs
+                || stylesStart < 28L + count * 4L + styleCount * 4L
+                || (long) p + stylesStart > chunkEnd)) {
             return out;
         }
-        long strLimit = chunkEnd;
+        long strLimit = (styleCount > 0 && stylesStart > 0 && (long) p + stylesStart <= chunkEnd)
+                ? (long) p + stylesStart : chunkEnd;
         boolean utf8 = (flags & UTF8_FLAG) != 0;
         for (int i = 0; i < count; i++) {
             long offLong = (long) p + stringsStart + u32(b, p + 28 + i * 4);
@@ -142,6 +214,40 @@ public final class Axml {
         return out;
     }
 
+    static List<List<StyleSpan>> readStyles(byte[] b, int p, int chunkEnd) {
+        List<List<StyleSpan>> out = new ArrayList<>();
+        if (b == null || p < 0 || chunkEnd > b.length || p + 28 > chunkEnd) return out;
+        long count = u32(b, p + 8);
+        long styleCount = u32(b, p + 12);
+        long stylesStart = u32(b, p + 24);
+        if (styleCount <= 0 || stylesStart == 0) return out;
+        long avail = (long) chunkEnd - p;
+        if (count < 0 || count > Integer.MAX_VALUE || styleCount > Integer.MAX_VALUE) return out;
+        if (28L + count * 4L + styleCount * 4L > avail) return out;
+        if (stylesStart < 28L + count * 4L + styleCount * 4L || stylesStart > avail) return out;
+        long base = (long) p + stylesStart;
+        int styleOffsBase = p + 28 + (int) count * 4;
+        for (int i = 0; i < styleCount; i++) {
+            List<StyleSpan> spans = new ArrayList<>();
+            long off = u32(b, styleOffsBase + i * 4);
+            long qL = base + off;
+            if (qL >= base && qL + 4 <= chunkEnd) {
+                int q = (int) qL;
+                while (q + 4 <= chunkEnd) {
+                    long nameIdx = u32(b, q);
+                    if (nameIdx == NO_ENTRY) break;
+                    if (q + 12 > chunkEnd) break;
+                    int firstChar = i32(b, q + 4);
+                    int lastChar = i32(b, q + 8);
+                    spans.add(new StyleSpan((int) nameIdx, firstChar, lastChar));
+                    q += 12;
+                }
+            }
+            out.add(spans);
+        }
+        return out;
+    }
+
     String s(long idx) {
         if (idx == NO_ENTRY || idx < 0 || idx >= strings.size()) return null;
         return strings.get((int) idx);
@@ -160,6 +266,8 @@ public final class Axml {
             if (type == POOL) {
                 ax.strings.clear();
                 ax.strings.addAll(readPool(b, p, chunkEnd));
+                ax.styles.clear();
+                ax.styles.addAll(readStyles(b, p, chunkEnd));
             } else if (type == RESMAP) {
                 long nLong = (size - headerSize) / 4L;
                 if (nLong < 0 || nLong > Integer.MAX_VALUE || (long) p + headerSize + nLong * 4L > chunkEnd) break;
@@ -289,6 +397,10 @@ public final class Axml {
     }
 
     static byte[] buildPool(List<String> pool) {
+        return buildPool(pool, null);
+    }
+
+    static byte[] buildPool(List<String> pool, List<List<StyleSpan>> styles) {
         boolean useUtf16 = false;
         for (String s : pool) {
             if (s.length() > 0x7fff || s.getBytes(StandardCharsets.UTF_8).length > 0x7fff) {
@@ -304,20 +416,56 @@ public final class Axml {
             offsets[i] = cursor;
             cursor += encoded.get(i).length;
         }
+        int styleCount = (styles == null || styles.isEmpty()) ? 0 : Math.min(styles.size(), pool.size());
         int headerSize = 28;
-        int stringsStart = headerSize + pool.size() * 4;
-        int size = (stringsStart + cursor + 3) & ~3;
+        int stringsStart = headerSize + pool.size() * 4 + styleCount * 4;
+        int stylesStart = 0;
+        int[] styleOffsets = null;
+        byte[] styleBytes = null;
+        int paddedStrBytes = cursor;
+        int size;
+        if (styleCount > 0) {
+            paddedStrBytes = (cursor + 3) & ~3;
+            stylesStart = stringsStart + paddedStrBytes;
+            styleOffsets = new int[styleCount];
+            ByteArrayOutputStream sb = new ByteArrayOutputStream();
+            for (int i = 0; i < styleCount; i++) {
+                styleOffsets[i] = sb.size();
+                List<StyleSpan> spans = styles.get(i);
+                if (spans != null) {
+                    for (StyleSpan sp : spans) {
+                        le32(sb, sp.nameIdx & 0xffffffffL);
+                        le32(sb, sp.firstChar & 0xffffffffL);
+                        le32(sb, sp.lastChar & 0xffffffffL);
+                    }
+                }
+                le32(sb, NO_ENTRY);
+            }
+            le32(sb, NO_ENTRY);
+            le32(sb, NO_ENTRY);
+            styleBytes = sb.toByteArray();
+            size = (stylesStart + styleBytes.length + 3) & ~3;
+        } else {
+            size = (stringsStart + cursor + 3) & ~3;
+        }
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         le16(o, POOL);
         le16(o, headerSize);
         le32(o, size);
         le32(o, pool.size());
-        le32(o, 0);
+        le32(o, styleCount);
         le32(o, useUtf16 ? 0 : UTF8_FLAG);
         le32(o, stringsStart);
-        le32(o, 0);
+        le32(o, stylesStart);
         for (int off : offsets) le32(o, off);
+        if (styleOffsets != null) {
+            for (int off : styleOffsets) le32(o, off);
+        }
         for (byte[] e : encoded) o.write(e, 0, e.length);
+        if (styleBytes != null) {
+            while (o.size() < stylesStart) o.write(0);
+            o.write(styleBytes, 0, styleBytes.length);
+        }
         while (o.size() < size) o.write(0);
         return o.toByteArray();
     }
@@ -390,6 +538,46 @@ public final class Axml {
             mapList.add(e.getValue());
         }
 
+        List<List<StyleSpan>> outStyles = null;
+        boolean hasNonEmptyStyles = false;
+        for (int i = 0; i < styles.size() && i < strings.size(); i++) {
+            List<StyleSpan> spans = styles.get(i);
+            if (spans != null && !spans.isEmpty()) {
+                hasNonEmptyStyles = true;
+                break;
+            }
+        }
+        if (hasNonEmptyStyles) {
+            outStyles = new ArrayList<>();
+            Map<Integer, Integer> styledSlots = new HashMap<>();
+            for (int i = 0; i < styles.size() && i < strings.size(); i++) {
+                List<StyleSpan> spans = styles.get(i);
+                if (spans == null || spans.isEmpty()) continue;
+                String str = strings.get(i);
+                if (str == null) continue;
+                int slot = pool.size();
+                pool.add(str);
+                plainIdx.putIfAbsent(str, slot);
+                anyIdx.put(str, slot);
+                styledSlots.put(i, slot);
+            }
+            for (int i = 0; i < styles.size() && i < strings.size(); i++) {
+                Integer slot = styledSlots.get(i);
+                if (slot == null) continue;
+                List<StyleSpan> srcSpans = styles.get(i);
+                List<StyleSpan> remapped = new ArrayList<>(srcSpans.size());
+                for (StyleSpan sp : srcSpans) {
+                    if (sp == null || sp.nameIdx < 0 || sp.nameIdx >= strings.size()) continue;
+                    String tagName = strings.get(sp.nameIdx);
+                    if (tagName == null) continue;
+                    int newNameIdx = internPlain(pool, plainIdx, anyIdx, tagName);
+                    remapped.add(new StyleSpan(newNameIdx, sp.firstChar, sp.lastChar));
+                }
+                while (outStyles.size() <= slot) outStyles.add(new ArrayList<>());
+                outStyles.set(slot, remapped);
+            }
+        }
+
         ByteArrayOutputStream parts = new ByteArrayOutputStream();
         for (Node n : nodes) {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -446,7 +634,7 @@ public final class Axml {
             }
         }
 
-        byte[] poolChunk = buildPool(pool);
+        byte[] poolChunk = buildPool(pool, outStyles);
         ByteArrayOutputStream mapChunk = new ByteArrayOutputStream();
         if (!mapList.isEmpty()) {
             le16(mapChunk, RESMAP);

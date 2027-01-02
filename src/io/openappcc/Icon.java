@@ -15,7 +15,16 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserFactory;
 
 /**
  * Per-clone icon palette tinting, circular index badge, and live preview helper.
@@ -287,5 +296,98 @@ public final class Icon {
             if (out != null && out != src && !out.isRecycled()) out.recycle();
             if (!src.isRecycled()) src.recycle();
         }
+    }
+
+    public static byte[] compositeAdaptive(byte[] bgBytes, byte[] fgBytes) {
+        Bitmap bg = null;
+        Bitmap fg = null;
+        Bitmap out = null;
+        try {
+            if (bgBytes != null && bgBytes.length > 0) {
+                bg = BitmapFactory.decodeByteArray(bgBytes, 0, bgBytes.length);
+            }
+            if (fgBytes != null && fgBytes.length > 0) {
+                fg = BitmapFactory.decodeByteArray(fgBytes, 0, fgBytes.length);
+            }
+            if (bg == null && fg == null) return null;
+            int w = Math.max(bg != null ? bg.getWidth() : 0, fg != null ? fg.getWidth() : 0);
+            int h = Math.max(bg != null ? bg.getHeight() : 0, fg != null ? fg.getHeight() : 0);
+            if (w <= 0) w = 192;
+            if (h <= 0) h = 192;
+            out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            android.graphics.Rect dst = new android.graphics.Rect(0, 0, w, h);
+            if (bg != null) canvas.drawBitmap(bg, null, dst, paint);
+            if (fg != null) canvas.drawBitmap(fg, null, dst, paint);
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+            if (!out.compress(Bitmap.CompressFormat.PNG, 100, encoded)) return null;
+            return encoded.toByteArray();
+        } catch (OutOfMemoryError | RuntimeException t) {
+            return null;
+        } finally {
+            if (out != null && !out.isRecycled()) out.recycle();
+            if (fg != null && !fg.isRecycled()) fg.recycle();
+            if (bg != null && !bg.isRecycled()) bg.recycle();
+        }
+    }
+
+    private static final int MAX_ICON_PACK_ITEMS = 50_000;
+    private static final Set<String> SAFE_XML_ENTITIES = new HashSet<>(
+            Arrays.asList("amp", "lt", "gt", "quot", "apos"));
+
+    public static Map<String, String> parseIconPackAppFilter(InputStream xml) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (xml == null) return out;
+        try {
+            XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
+            factory.setNamespaceAware(false);
+            try {
+                factory.setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                factory.setFeature("http://xmlpull.org/v1/doc/features.html#validation", false);
+            } catch (Throwable ignored) {
+            }
+            XmlPullParser parser = factory.newPullParser();
+            try {
+                parser.setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false);
+            } catch (Throwable ignored) {
+            }
+            parser.setInput(xml, null);
+            int event = parser.getEventType();
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.DOCDECL) {
+                    out.clear();
+                    return out;
+                }
+                if (event == XmlPullParser.ENTITY_REF) {
+                    String ent = parser.getName();
+                    if (ent == null || !SAFE_XML_ENTITIES.contains(ent)) {
+                        out.clear();
+                        return out;
+                    }
+                }
+                if (event == XmlPullParser.START_TAG && "item".equals(parser.getName())) {
+                    String comp = parser.getAttributeValue(null, "component");
+                    String drawable = parser.getAttributeValue(null, "drawable");
+                    if (comp != null && drawable != null) {
+                        String c = comp.trim();
+                        String d = drawable.trim();
+                        if (c.startsWith("ComponentInfo{") && c.endsWith("}")) {
+                            c = c.substring("ComponentInfo{".length(), c.length() - 1).trim();
+                        }
+                        if (!c.isEmpty() && !d.isEmpty() && out.size() < MAX_ICON_PACK_ITEMS) {
+                            out.put(c, d);
+                        }
+                    }
+                }
+                event = parser.nextToken();
+            }
+        } catch (Throwable ignored) {
+            out.clear();
+        }
+        return out;
     }
 }

@@ -40,14 +40,15 @@ jobs:
           if [ -n "${CLONE_KS_B64}" ]; then
             printf '%s' "${CLONE_KS_B64}" | base64 -d > assets/openappcc.p12
             EFF_CLONE_PASS="${CLONE_PASS:-${REPO_NAME}}"
+            export EFF_CLONE_PASS
             if [ -n "${CLONE_ALIAS}" ]; then
               EFF_CLONE_ALIAS="${CLONE_ALIAS}"
             else
-              DETECTED_ALIAS="$(keytool -list -v -keystore assets/openappcc.p12 -storetype PKCS12 -storepass "${EFF_CLONE_PASS}" 2>/dev/null \
+              DETECTED_ALIAS="$(keytool -list -v -keystore assets/openappcc.p12 -storetype PKCS12 -storepass:env EFF_CLONE_PASS 2>/dev/null \
                 | python3 -c 'import sys; cur=None; print(next((cur for l in sys.stdin for s in [l.strip()] if not (s.startswith("Alias name:") and not (cur:=s.split(":",1)[1].strip())) and s.startswith("Entry type:") and "PrivateKeyEntry" in s and cur), ""))' || true)"
               EFF_CLONE_ALIAS="${DETECTED_ALIAS:-${REPO_NAME}}"
             fi
-            keytool -list -keystore assets/openappcc.p12 -storetype PKCS12 -storepass "${EFF_CLONE_PASS}" >/dev/null
+            keytool -list -keystore assets/openappcc.p12 -storetype PKCS12 -storepass:env EFF_CLONE_PASS >/dev/null
             echo "::add-mask::${EFF_CLONE_PASS}"
           else
             rm -f assets/openappcc.p12
@@ -69,8 +70,9 @@ jobs:
             exit 1
           else
             echo "::warning::RELEASE_KEYSTORE_B64 not set; generating ephemeral release signing key."
+            export REL_PASS
             keytool -genkeypair -keystore /tmp/release.p12 -storetype PKCS12 \
-              -storepass "${REL_PASS}" -alias "${REL_ALIAS}" -keypass "${REL_PASS}" \
+              -storepass:env REL_PASS -alias "${REL_ALIAS}" -keypass:env REL_PASS \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=openappcc-release,O=openappcc,C=US" >/dev/null
           fi
@@ -81,6 +83,7 @@ jobs:
       - name: Compile & Sign Release APK
         run: |
           set -euo pipefail
+          trap 'rm -f /tmp/release.p12 assets/openappcc.p12 build/gen/io/openappcc/SigningConfig.java' EXIT
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BT_DIR="$(ls -d "${SDK}"/build-tools/* | sort -V | tail -n 1)"
           ANDROID_JAR="$(ls "${SDK}"/platforms/android-*/android.jar | sort -V | tail -n 1)"
@@ -126,15 +129,17 @@ jobs:
             DEX_ARGS+=(-C build/dex "$(basename "$df")")
           done
           jar --update --file build/base.apk "${DEX_ARGS[@]}"
-          "${BT_DIR}/zipalign" -f -P 16 4 build/base.apk build/aligned.apk || \
+          if ! "${BT_DIR}/zipalign" -f -P 16 4 build/base.apk build/aligned.apk; then
+            echo "::warning::zipalign -P 16 failed; falling back to 4KB alignment (-p 4)"
             "${BT_DIR}/zipalign" -f -p 4 build/base.apk build/aligned.apk
+          fi
 
           # 5. Sign APK with the separate hidden release key
           "${BT_DIR}/apksigner" sign \
             --ks /tmp/release.p12 \
             --ks-key-alias "${REL_ALIAS}" \
-            --ks-pass "pass:${REL_PASS}" \
-            --key-pass "pass:${REL_PASS}" \
+            --ks-pass "env:REL_PASS" \
+            --key-pass "env:REL_PASS" \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \

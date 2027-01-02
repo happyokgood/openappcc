@@ -107,6 +107,9 @@ public class InstallReceiver extends BroadcastReceiver {
         }
         String pkgLabel = pkg != null ? pkg : "";
         String detail = (message != null && !message.trim().isEmpty()) ? message.trim() : "";
+        if (detail.length() > 240) {
+            detail = detail.substring(0, 240) + "...";
+        }
         if (ok) {
             Log.i(TAG, "install ok: " + pkgLabel + " status=" + status);
             Toast.makeText(ctx, "Installed " + pkgLabel, Toast.LENGTH_LONG).show();

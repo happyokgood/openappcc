@@ -4,8 +4,10 @@ import java.io.ByteArrayOutputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.zip.Adler32;
 
@@ -221,7 +223,57 @@ public final class Dex {
                 return s.substring(0, idx + 3) + newPkg + s.substring(after);
             }
         }
-        return s;
+        return rebaseStoragePaths(s, oldPkg, newPkg);
+    }
+
+    private static boolean hasStoragePathPrefix(String s, int slashIdx) {
+        if (slashIdx <= 0) return false;
+        if (endsWithStoragePrefix(s, slashIdx, "data/data")
+                || endsWithStoragePrefix(s, slashIdx, "Android/data")
+                || endsWithStoragePrefix(s, slashIdx, "Android/media")
+                || endsWithStoragePrefix(s, slashIdx, "Android/obb")) {
+            return true;
+        }
+        int prevSlash = s.lastIndexOf('/', slashIdx - 1);
+        if (prevSlash > 0 && prevSlash < slashIdx - 1) {
+            for (int k = prevSlash + 1; k < slashIdx; k++) {
+                char c = s.charAt(k);
+                if (c < '0' || c > '9') return false;
+            }
+            return endsWithStoragePrefix(s, prevSlash, "data/user")
+                    || endsWithStoragePrefix(s, prevSlash, "data/user_de");
+        }
+        return false;
+    }
+
+    private static boolean endsWithStoragePrefix(String s, int endIdx, String suffix) {
+        int start = endIdx - suffix.length();
+        if (start < 0) return false;
+        if (!s.regionMatches(start, suffix, 0, suffix.length())) return false;
+        return start == 0 || s.charAt(start - 1) == '/';
+    }
+
+    private static String rebaseStoragePaths(String s, String oldPkg, String newPkg) {
+        String needle = "/" + oldPkg;
+        int idx = s.indexOf(needle);
+        if (idx < 0) return s;
+        StringBuilder sb = null;
+        int cursor = 0;
+        while (idx >= 0) {
+            int after = idx + needle.length();
+            boolean endOk = (after == s.length() || s.charAt(after) == '/');
+            if (endOk && hasStoragePathPrefix(s, idx)) {
+                if (sb == null) sb = new StringBuilder(s.length() + Math.max(0, newPkg.length() - oldPkg.length()));
+                sb.append(s, cursor, idx + 1).append(newPkg);
+                cursor = after;
+                idx = s.indexOf(needle, after);
+            } else {
+                idx = s.indexOf(needle, idx + 1);
+            }
+        }
+        if (sb == null) return s;
+        sb.append(s, cursor, s.length());
+        return sb.toString();
     }
 
     static int adler32(byte[] b, int from, int to) {
@@ -335,6 +387,16 @@ public final class Dex {
             allStrings.add(strings[i]);
         }
 
+        Map<String, String> forcedMap = null;
+        if (forced != null && !forced.isEmpty()) {
+            forcedMap = new HashMap<>((int) (forced.size() / 0.75f) + 1);
+            for (String[] f : forced) {
+                if (f != null && f.length >= 2 && f[0] != null) {
+                    forcedMap.putIfAbsent(f[0], f[1]);
+                }
+            }
+        }
+
         for (int i = 0; i < count; i++) {
             int at = u32(out, idsOff + i * 4);
             if (at < 0x70 || at >= fileSize) continue;
@@ -344,15 +406,7 @@ public final class Dex {
                 continue;
             }
 
-            String next = null;
-            if (forced != null) {
-                for (String[] f : forced) {
-                    if (f != null && f.length >= 2 && f[0].equals(s)) {
-                        next = f[1];
-                        break;
-                    }
-                }
-            }
+            String next = forcedMap != null ? forcedMap.get(s) : null;
             if (next == null) {
                 String cand = replacePkgBoundary(s, oldPkg, newPkg, doDesc);
                 if (!cand.equals(s)) {
@@ -389,8 +443,9 @@ public final class Dex {
 
         if (changed) {
             boolean remapped;
+            String[] remapErr = new String[1];
             try {
-                remapped = resortAndRemapStrings(out, count, idsOff, strings);
+                remapped = resortAndRemapStrings(out, count, idsOff, strings, remapErr);
             } catch (IndexOutOfBoundsException | IllegalArgumentException ex) {
                 remapped = false;
                 r.warning = "Skipped DEX remap error: " + ex.getMessage();
@@ -399,7 +454,9 @@ public final class Dex {
                 r.bytes = src;
                 r.replaced = 0;
                 r.skipped++;
-                if (r.warning == null) r.warning = "Skipped DEX due to unsafe string remap";
+                if (r.warning == null) {
+                    r.warning = remapErr[0] != null ? remapErr[0] : "Skipped DEX due to unsafe string remap";
+                }
                 r.changes.clear();
                 return r;
             }
@@ -508,7 +565,7 @@ public final class Dex {
         b[at] = (byte) v;
     }
 
-    private static boolean remapUlebStringIdx(byte[] out, int[] pos, int[] oldToNew, boolean plusOne, boolean dryRun) {
+    private static boolean remapUlebStringIdx(byte[] out, int[] pos, int[] oldToNew, boolean plusOne, boolean dryRun, String[] err) {
         int start = pos[0];
         int raw = readUleb(out, pos);
         int oldIdx = plusOne ? raw - 1 : raw;
@@ -517,12 +574,19 @@ public final class Dex {
         if (newIdx == oldIdx) return true;
         int newRaw = plusOne ? newIdx + 1 : newIdx;
         int oldLen = pos[0] - start;
-        if (ulebLen(newRaw) != oldLen) return false;
+        int newLen = ulebLen(newRaw);
+        if (newLen != oldLen) {
+            if (err != null && err[0] == null) {
+                err[0] = "Skipped DEX remap: ULEB128 width mismatch (" + oldIdx + "->" + newIdx
+                        + ", " + oldLen + "B->" + newLen + "B)";
+            }
+            return false;
+        }
         if (!dryRun) writeUleb(out, start, newRaw);
         return true;
     }
 
-    private static boolean resortAndRemapStrings(byte[] out, int count, int idsOff, String[] strings) {
+    private static boolean resortAndRemapStrings(byte[] out, int count, int idsOff, String[] strings, String[] err) {
         int[] oldOffs = new int[count];
         for (int i = 0; i < count; i++) oldOffs[i] = u32(out, idsOff + i * 4);
 
@@ -547,15 +611,15 @@ public final class Dex {
         for (int newIdx = 0; newIdx < count; newIdx++) {
             oldToNew[order[newIdx]] = newIdx;
         }
-        if (!remapStrings(out, oldToNew, true)) return false;
+        if (!remapStrings(out, oldToNew, true, err)) return false;
 
         for (int newIdx = 0; newIdx < count; newIdx++) {
             put32(out, idsOff + newIdx * 4, oldOffs[order[newIdx]]);
         }
-        return remapStrings(out, oldToNew, false);
+        return remapStrings(out, oldToNew, false, err);
     }
 
-    private static boolean remapStrings(byte[] out, int[] oldToNew, boolean dryRun) {
+    private static boolean remapStrings(byte[] out, int[] oldToNew, boolean dryRun, String[] err) {
         int typeCount = u32(out, 0x40), typeOff = u32(out, 0x44);
         int prevDesc = -1;
         for (int i = 0; i < typeCount; i++) {
@@ -615,16 +679,16 @@ public final class Dex {
 
             int annOff = u32(out, cOff + 20);
             if (annOff != 0 && visited.add(annOff)) {
-                if (!remapAnnotationsDir(out, annOff, oldToNew, visited, dryRun)) return false;
+                if (!remapAnnotationsDir(out, annOff, oldToNew, visited, dryRun, err)) return false;
             }
             int dataOff = u32(out, cOff + 24);
             if (dataOff != 0 && visited.add(dataOff)) {
-                if (!remapClassData(out, dataOff, oldToNew, visited, dryRun)) return false;
+                if (!remapClassData(out, dataOff, oldToNew, visited, dryRun, err)) return false;
             }
             int svOff = u32(out, cOff + 28);
             if (svOff != 0 && visited.add(svOff)) {
                 int[] pos = {svOff};
-                if (!remapEncodedArray(out, pos, oldToNew, dryRun)) return false;
+                if (!remapEncodedArray(out, pos, oldToNew, dryRun, err)) return false;
             }
         }
         int mapOff = u32(out, 0x34);
@@ -638,7 +702,7 @@ public final class Dex {
                     for (int j = 0; j < csCount && csOff + (j + 1) * 4 <= out.length; j++) {
                         int arrOff = u32(out, csOff + j * 4);
                         if (arrOff != 0 && visited.add(arrOff)) {
-                            if (!remapEncodedArray(out, new int[]{arrOff}, oldToNew, dryRun)) return false;
+                            if (!remapEncodedArray(out, new int[]{arrOff}, oldToNew, dryRun, err)) return false;
                         }
                     }
                 }
@@ -647,7 +711,7 @@ public final class Dex {
         return true;
     }
 
-    private static boolean remapClassData(byte[] out, int off, int[] oldToNew, Set<Integer> visited, boolean dryRun) {
+    private static boolean remapClassData(byte[] out, int off, int[] oldToNew, Set<Integer> visited, boolean dryRun, String[] err) {
         int[] pos = {off};
         int sf = readUleb(out, pos), inf = readUleb(out, pos), dm = readUleb(out, pos), vm = readUleb(out, pos);
         for (int i = 0; i < sf + inf; i++) {
@@ -659,16 +723,16 @@ public final class Dex {
             readUleb(out, pos);
             int codeOff = readUleb(out, pos);
             if (codeOff != 0 && visited.add(codeOff)) {
-                if (!remapCodeItem(out, codeOff, oldToNew, visited, dryRun)) return false;
+                if (!remapCodeItem(out, codeOff, oldToNew, visited, dryRun, err)) return false;
             }
         }
         return true;
     }
 
-    private static boolean remapCodeItem(byte[] out, int codeOff, int[] oldToNew, Set<Integer> visited, boolean dryRun) {
+    private static boolean remapCodeItem(byte[] out, int codeOff, int[] oldToNew, Set<Integer> visited, boolean dryRun, String[] err) {
         int dbgOff = u32(out, codeOff + 8);
         if (dbgOff != 0 && visited.add(dbgOff)) {
-            if (!remapDebugInfo(out, dbgOff, oldToNew, dryRun)) return false;
+            if (!remapDebugInfo(out, dbgOff, oldToNew, dryRun, err)) return false;
         }
         int insnsSize = u32(out, codeOff + 12);
         int insnsStart = codeOff + 16;
@@ -710,12 +774,12 @@ public final class Dex {
         return true;
     }
 
-    private static boolean remapDebugInfo(byte[] out, int off, int[] oldToNew, boolean dryRun) {
+    private static boolean remapDebugInfo(byte[] out, int off, int[] oldToNew, boolean dryRun, String[] err) {
         int[] pos = {off};
         readUleb(out, pos); // line_start
         int paramSize = readUleb(out, pos);
         for (int i = 0; i < paramSize; i++) {
-            if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun)) return false;
+            if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun, err)) return false;
         }
         while (pos[0] < out.length) {
             int op = out[pos[0]++] & 0xff;
@@ -725,21 +789,21 @@ public final class Dex {
                 case 0x02: skipSleb(out, pos); break;
                 case 0x03:
                     readUleb(out, pos);
-                    if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun)) return false;
+                    if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun, err)) return false;
                     readUleb(out, pos);
                     break;
                 case 0x04:
                     readUleb(out, pos);
-                    if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun)) return false;
+                    if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun, err)) return false;
                     readUleb(out, pos);
-                    if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun)) return false;
+                    if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun, err)) return false;
                     break;
                 case 0x05:
                 case 0x06:
                     readUleb(out, pos);
                     break;
                 case 0x09:
-                    if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun)) return false;
+                    if (!remapUlebStringIdx(out, pos, oldToNew, true, dryRun, err)) return false;
                     break;
                 default:
                     break;
@@ -748,19 +812,19 @@ public final class Dex {
         return true;
     }
 
-    private static boolean remapAnnotationsDir(byte[] out, int off, int[] oldToNew, Set<Integer> visited, boolean dryRun) {
+    private static boolean remapAnnotationsDir(byte[] out, int off, int[] oldToNew, Set<Integer> visited, boolean dryRun, String[] err) {
         int classAnnOff = u32(out, off);
         int fieldsSize = u32(out, off + 4);
         int methodsSize = u32(out, off + 8);
         int paramsSize = u32(out, off + 12);
         if (classAnnOff != 0 && visited.add(classAnnOff)) {
-            if (!remapAnnotationSet(out, classAnnOff, oldToNew, visited, dryRun)) return false;
+            if (!remapAnnotationSet(out, classAnnOff, oldToNew, visited, dryRun, err)) return false;
         }
         int p = off + 16;
         for (int i = 0; i < fieldsSize + methodsSize; i++, p += 8) {
             int setOff = u32(out, p + 4);
             if (setOff != 0 && visited.add(setOff)) {
-                if (!remapAnnotationSet(out, setOff, oldToNew, visited, dryRun)) return false;
+                if (!remapAnnotationSet(out, setOff, oldToNew, visited, dryRun, err)) return false;
             }
         }
         for (int i = 0; i < paramsSize; i++, p += 8) {
@@ -770,7 +834,7 @@ public final class Dex {
                 for (int j = 0; j < cnt; j++) {
                     int setOff = u32(out, refOff + 4 + j * 4);
                     if (setOff != 0 && visited.add(setOff)) {
-                        if (!remapAnnotationSet(out, setOff, oldToNew, visited, dryRun)) return false;
+                        if (!remapAnnotationSet(out, setOff, oldToNew, visited, dryRun, err)) return false;
                     }
                 }
             }
@@ -778,37 +842,37 @@ public final class Dex {
         return true;
     }
 
-    private static boolean remapAnnotationSet(byte[] out, int off, int[] oldToNew, Set<Integer> visited, boolean dryRun) {
+    private static boolean remapAnnotationSet(byte[] out, int off, int[] oldToNew, Set<Integer> visited, boolean dryRun, String[] err) {
         int cnt = u32(out, off);
         for (int i = 0; i < cnt; i++) {
             int annOff = u32(out, off + 4 + i * 4);
             if (annOff != 0 && visited.add(annOff)) {
                 int[] pos = {annOff + 1}; // skip visibility byte
-                if (!remapEncodedAnnotation(out, pos, oldToNew, dryRun)) return false;
+                if (!remapEncodedAnnotation(out, pos, oldToNew, dryRun, err)) return false;
             }
         }
         return true;
     }
 
-    private static boolean remapEncodedAnnotation(byte[] out, int[] pos, int[] oldToNew, boolean dryRun) {
+    private static boolean remapEncodedAnnotation(byte[] out, int[] pos, int[] oldToNew, boolean dryRun, String[] err) {
         readUleb(out, pos); // type_idx
         int size = readUleb(out, pos);
         for (int i = 0; i < size; i++) {
-            if (!remapUlebStringIdx(out, pos, oldToNew, false, dryRun)) return false;
-            if (!remapEncodedValue(out, pos, oldToNew, dryRun)) return false;
+            if (!remapUlebStringIdx(out, pos, oldToNew, false, dryRun, err)) return false;
+            if (!remapEncodedValue(out, pos, oldToNew, dryRun, err)) return false;
         }
         return true;
     }
 
-    private static boolean remapEncodedArray(byte[] out, int[] pos, int[] oldToNew, boolean dryRun) {
+    private static boolean remapEncodedArray(byte[] out, int[] pos, int[] oldToNew, boolean dryRun, String[] err) {
         int size = readUleb(out, pos);
         for (int i = 0; i < size; i++) {
-            if (!remapEncodedValue(out, pos, oldToNew, dryRun)) return false;
+            if (!remapEncodedValue(out, pos, oldToNew, dryRun, err)) return false;
         }
         return true;
     }
 
-    private static boolean remapEncodedValue(byte[] out, int[] pos, int[] oldToNew, boolean dryRun) {
+    private static boolean remapEncodedValue(byte[] out, int[] pos, int[] oldToNew, boolean dryRun, String[] err) {
         int hdr = out[pos[0]++] & 0xff;
         int type = hdr & 0x1f;
         int arg = hdr >>> 5;
@@ -827,9 +891,9 @@ public final class Dex {
             }
             return true;
         } else if (type == 0x1c) {
-            return remapEncodedArray(out, pos, oldToNew, dryRun);
+            return remapEncodedArray(out, pos, oldToNew, dryRun, err);
         } else if (type == 0x1d) {
-            return remapEncodedAnnotation(out, pos, oldToNew, dryRun);
+            return remapEncodedAnnotation(out, pos, oldToNew, dryRun, err);
         } else if (type == 0x1e || type == 0x1f) {
             return true;
         } else {

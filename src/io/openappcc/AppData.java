@@ -37,6 +37,9 @@ public final class AppData {
             "Archive is empty (no restorable app-data files found).";
     public static final String CORRUPT_ARCHIVE_MSG =
             "Archive is corrupt or unreadable (invalid zip structure).";
+    static final int MAX_ARCHIVE_ENTRIES = 50_000;
+    static final long MAX_XML_ENTRY_BYTES = 16L * 1024L * 1024L;
+    static final long MAX_TOTAL_UNCOMPRESSED_BYTES = 512L * 1024L * 1024L;
 
     private AppData() {
     }
@@ -88,7 +91,10 @@ public final class AppData {
                     break;
                 }
             }
-            if (cdOff < 0 || cdOff == 0xffffffffL || cdSize < 0 || cdOff + cdSize > len) return links;
+            if (cdOff == 0xffffffffL) {
+                throw new IllegalArgumentException("ZIP64 archives are not supported");
+            }
+            if (cdOff < 0 || cdSize < 0 || cdOff + cdSize > len) return links;
             long pos = cdOff, end = cdOff + cdSize;
             byte[] hdr = new byte[46];
             while (pos + 46 <= end) {
@@ -104,14 +110,15 @@ public final class AppData {
                 if (next > end) break;
                 int unixMode = (int) ((extAttr >>> 16) & 0xffff);
                 boolean isUnix = ((verMadeBy >>> 8) & 0xff) == 3;
-                if ((unixMode & 0xf000) == 0xa000 && (isUnix || extAttr != 0)) {
+                if (isUnix && (unixMode & 0xf000) == 0xa000) {
                     byte[] nameBytes = new byte[nameLen];
                     raf.readFully(nameBytes);
                     links.add(new String(nameBytes, StandardCharsets.UTF_8));
                 }
                 pos = next;
             }
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
+            System.err.println("openappcc: symlink scan failed for " + zipFile.getName() + ": " + ex.getMessage());
         }
         return links;
     }
@@ -169,11 +176,13 @@ public final class AppData {
             return new String[]{null, cleanPath};
         }
 
-        // External storage layouts: [.../]Android/data/<pkg>/<rest> or [.../]Android/media/<pkg>/<rest>.
+        // External storage layouts: [.../]Android/{data,media,obb}/<pkg>/<rest>.
         for (int i = 0; i + 2 < parts.length; i++) {
-            if ("Android".equals(parts[i]) && ("data".equals(parts[i + 1]) || "media".equals(parts[i + 1]))) {
-                String mount = "data".equals(parts[i + 1]) ? "__ext" : "__media";
+            if ("Android".equals(parts[i])
+                    && ("data".equals(parts[i + 1]) || "media".equals(parts[i + 1]) || "obb".equals(parts[i + 1]))) {
                 String detectedPkg = parts[i + 2];
+                if ("obb".equals(parts[i + 1])) return new String[]{detectedPkg, null};
+                String mount = "data".equals(parts[i + 1]) ? "__ext" : "__media";
                 if (i + 3 >= parts.length) return new String[]{detectedPkg, null};
                 if (isExcludedTop(parts[i + 3])) return new String[]{detectedPkg, null};
                 return new String[]{detectedPkg, mount + "/" + joinFrom(parts, i + 3)};
@@ -278,11 +287,18 @@ public final class AppData {
         return cur;
     }
 
-    private static byte[] readAll(InputStream in) throws IOException {
+    private static byte[] readAllLimited(InputStream in, long maxBytes, String label) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[65536];
+        long total = 0L;
         int r;
-        while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+        while ((r = in.read(buf)) > 0) {
+            total += r;
+            if (total > maxBytes) {
+                throw new IllegalArgumentException("Archive entry exceeds size limit (" + maxBytes + " bytes): " + label);
+            }
+            out.write(buf, 0, r);
+        }
         return out.toByteArray();
     }
 
@@ -326,9 +342,14 @@ public final class AppData {
             Map<ZipEntry, String> relByEntry = new LinkedHashMap<>();
             Set<String> allRelPaths = new LinkedHashSet<>();
             String detectedPkg = null;
+            int skippedObb = 0;
+            int entryCount = 0;
 
             Enumeration<? extends ZipEntry> it = zip.entries();
             while (it.hasMoreElements()) {
+                if (++entryCount > MAX_ARCHIVE_ENTRIES) {
+                    throw new IllegalArgumentException("Archive has too many entries (limit " + MAX_ARCHIVE_ENTRIES + ").");
+                }
                 ZipEntry e = it.nextElement();
                 String rawName = e.getName();
                 String clean = sanitizeEntryPath(rawName);
@@ -336,7 +357,7 @@ public final class AppData {
                 if (symlinks.contains(rawName) || symlinks.contains(clean)) continue;
                 if (META_NAME.equals(clean)) {
                     try (InputStream in = zip.getInputStream(e)) {
-                        String props = new String(readAll(in), StandardCharsets.UTF_8);
+                        String props = new String(readAllLimited(in, MAX_XML_ENTRY_BYTES, META_NAME), StandardCharsets.UTF_8);
                         for (String line : props.split("\\r?\\n")) {
                             if (line.startsWith("package=")) metaPkg = line.substring(8).trim();
                             else if (line.startsWith("original=")) metaOrig = line.substring(9).trim();
@@ -352,7 +373,12 @@ public final class AppData {
                     dataEntries.add(e);
                     relByEntry.put(e, stripped[1]);
                     allRelPaths.add(stripped[1]);
+                } else if (clean.startsWith("Android/obb/") || clean.contains("/Android/obb/")) {
+                    skippedObb++;
                 }
+            }
+            if (skippedObb > 0) {
+                System.err.println("openappcc: skipped " + skippedObb + " Android/obb/ archive entry(s)");
             }
 
             if (dataEntries.isEmpty()) {
@@ -370,6 +396,7 @@ public final class AppData {
             srcPkgs.sort(Comparator.comparingInt(String::length).reversed());
 
             int written = 0;
+            long totalUncompressed = 0L;
             Set<String> emitted = new LinkedHashSet<>();
             byte[] buf = new byte[65536];
             try (ZipOutputStream zos = new ZipOutputStream(outStream)) {
@@ -385,16 +412,27 @@ public final class AppData {
                     if (!srcPkgs.isEmpty() && isSharedPrefXml(outRel)) {
                         byte[] raw;
                         try (InputStream in = zip.getInputStream(e)) {
-                            raw = readAll(in);
+                            raw = readAllLimited(in, MAX_XML_ENTRY_BYTES, outRel);
                         } catch (ZipException ex) {
                             throw new IllegalArgumentException(CORRUPT_ARCHIVE_MSG + " (" + outRel + ")", ex);
                         }
-                        String rebased = rebaseSharedPrefText(new String(raw, StandardCharsets.UTF_8), srcPkgs, dstPkg, queriedPackages);
-                        zos.write(rebased.getBytes(StandardCharsets.UTF_8));
+                        byte[] rebasedBytes = rebaseSharedPrefText(new String(raw, StandardCharsets.UTF_8), srcPkgs, dstPkg, queriedPackages)
+                                .getBytes(StandardCharsets.UTF_8);
+                        if (rebasedBytes.length > MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressed) {
+                            throw new IllegalArgumentException("Archive exceeds max uncompressed size (" + MAX_TOTAL_UNCOMPRESSED_BYTES + " bytes).");
+                        }
+                        totalUncompressed += rebasedBytes.length;
+                        zos.write(rebasedBytes);
                     } else {
                         try (InputStream in = zip.getInputStream(e)) {
                             int r;
-                            while ((r = in.read(buf)) > 0) zos.write(buf, 0, r);
+                            while ((r = in.read(buf)) > 0) {
+                                if (r > MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressed) {
+                                    throw new IllegalArgumentException("Archive exceeds max uncompressed size (" + MAX_TOTAL_UNCOMPRESSED_BYTES + " bytes).");
+                                }
+                                totalUncompressed += r;
+                                zos.write(buf, 0, r);
+                            }
                         } catch (ZipException ex) {
                             throw new IllegalArgumentException(CORRUPT_ARCHIVE_MSG + " (" + outRel + ")", ex);
                         }
