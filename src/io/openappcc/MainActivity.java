@@ -6541,7 +6541,7 @@ public class MainActivity extends Activity {
                     org.json.JSONObject cachedCaps = cloneCapsCache.get(cr.pkg);
                     boolean prefsOn = cachedCaps != null
                             ? cachedCaps.optBoolean("prefsInspector", false)
-                            : loadAppOptions(cr.pkg).enablePrefsInspector;
+                            : loadAppOptions(cr.pkg, cr.origPkg).enablePrefsInspector;
                     menu.getMenu().add(0, 8, 3, prefsOn ? "Inspect Prefs / DB" : "Inspect Prefs / DB (Off)");
                 }
                 if (!cr.isOtherTool) menu.getMenu().add(0, 9, 4, "Clone Capabilities");
